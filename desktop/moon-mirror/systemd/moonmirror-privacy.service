@@ -1,0 +1,23 @@
+[Unit]
+Description=Moon Mirror privacy screen (frosts the screen when someone looks over your shoulder)
+Documentation=file:///usr/local/share/moonmirror/README.md
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Started by Moon Mirror only when the privacy screen is switched on. Never opens the camera: it only
+# reads face counts from the tracker on $XDG_RUNTIME_DIR/yutu-presence.sock. Sleeps on that socket and
+# the window manager's event socket; no window exists while the screen is clear. If the tracker stops, the frost
+# clears within 5 s (fail open; locking is a separate opt-in).
+ExecStart=/usr/local/bin/moonmirror privacy
+# Remove the socket even after a crash (the service also removes it on a clean stop).
+# %t is the user's runtime directory ($XDG_RUNTIME_DIR).
+ExecStopPost=/usr/bin/rm -f %t/yutu-presence.sock
+Restart=on-failure
+RestartSec=3
+# Background work: never compete with a game for the CPU.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=100M
+MemoryMax=160M

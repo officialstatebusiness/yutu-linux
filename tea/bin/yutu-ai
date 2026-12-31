@@ -1,0 +1,1238 @@
+#!/usr/bin/env python3
+"""yutu-ai: connect Yutu to an AI coding assistant (Claude Code, made by Anthropic).
+
+Yutu does not ship the assistant. 'yutu-ai setup' explains what will happen and,
+only after you type yes, downloads and runs the official installer from
+Anthropic's own site (INSTALL_URL below). Nothing is sent anywhere before that.
+'yutu-ai window' is the same in a small window (what the first click on AI Code
+opens): Install, Cancel and, once it is there, Open and Remove; no terminal.
+From then on AI Code opens the assistant itself, so an entry "Remove AI Code"
+in All apps opens this window again; it goes away with the assistant.
+
+What Yutu adds on top of a plain Linux:
+  * A manual of Yutu's own safe commands (moonmirror, gongfu, moonphase,
+    tieguanyin, Pu-erh snapshots) that the assistant reads at the start of every
+    session: ~/.config/yutu/ai/AGENTS.md (+ commands.json), linked into
+    ~/.claude/CLAUDE.md by 'yutu-ai link'. It tells the assistant to use
+    Moon Mirror instead of hand-editing configs, to snapshot before system
+    changes and never to weaken security.
+  * 'yutu-ai here' opens the assistant in a terminal in a folder
+    (SUPER + A opens it in ~/Projects).
+  * 'yutu-ai new NAME' makes a project with git and a starter file.
+  * 'yutu-ai doctor' checks the coding tools and prints (never runs) the
+    pacman command for missing ones.
+
+Cost: nothing runs in the background. Every subcommand is a short one-shot
+process; 'status' runs '<assistant> --version' once (10 s time-out). The set-up
+window has no timers and ends when it is closed.
+
+Exit codes: 0 ok, 1 error or something missing, 2 bad usage.
+"""
+
+import argparse
+import glob
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+
+VERSION = "0.1.0"
+PROG = "yutu-ai"
+ASSISTANT = "claude"
+ASSISTANT_NAME = "Claude Code"   # only in SETUP_TEXT: the consent text names who makes it and gets the data
+ASSISTANT_LABEL = "The AI assistant"   # every other shown line
+# Official native installer for Linux, checked 15 Dec 2026 at
+# https://code.claude.com/docs/en/setup (native install, Linux:
+#   curl -fsSL https://claude.ai/install.sh | bash ).
+# We download the script to a temporary file first and then run it with bash,
+# so a cut-off download can never run half a script. The installer is per-user
+# (no sudo): it puts the launcher in ~/.local/bin/claude and versions in
+# ~/.local/share/claude/versions/ (same page, "Custom launchers"), and keeps
+# itself updated. Node.js is not needed.
+INSTALL_URL = "https://claude.ai/install.sh"
+DOCS_URL = "https://code.claude.com/docs/en/setup"
+# User-level instructions file and the '@path' import syntax:
+# https://code.claude.com/docs/en/memory ("User instructions: ~/.claude/CLAUDE.md,
+# or CLAUDE.md in the directory you set as CLAUDE_CONFIG_DIR"; "Import additional files").
+MEMORY_DOCS_URL = "https://code.claude.com/docs/en/memory"
+
+BLOCK_BEGIN = "<!-- yutu-ai: begin (added by 'yutu-ai link'; remove with 'yutu-ai unlink') -->"
+BLOCK_END = "<!-- yutu-ai: end -->"
+SKEL_AI_DIR = "/etc/skel/.config/yutu/ai"
+MANUAL_FILES = ("AGENTS.md", "commands.json")
+PROJECT_KINDS = ("python", "web", "shell", "empty")
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+# Terminals we know how to start in a folder with a command, in order of preference.
+# Arguments come from each program's own --help / man page:
+#   kitty --class ID --directory DIR --title T [--hold] PROGRAM...             (kitty(1))
+#   foot --app-id=ID --working-directory=DIR --title=T [--hold] PROGRAM...     (foot(1))
+#   alacritty --class ID --working-directory DIR --title T [--hold] -e PROGRAM...
+# foot comes first always: it draws in software, so it opens at once on every computer, solid, light, with or
+# without 3D graphics. kitty needs OpenGL 3.1 and alacritty OpenGL too; without working 3D they quit, and in the
+# build #14 virtual machine (a render device but no 3D) kitty first drew a blank see-through full-size window
+# for up to WINDOW_WAIT seconds before foot was tried, so the first Super+Enter looked like it did nothing.
+# kitty and alacritty are only used when foot is missing (and then the 3-second fallback still applies).
+TERMINALS = ("foot", "kitty", "alacritty")
+GL_TERMINALS = frozenset(("kitty", "alacritty"))
+APP_ID = "org.yutu.AiCode"
+CMDLINE = "/proc/cmdline"
+RENDER_NODES = "/dev/dri/renderD*"
+LIVE_MARK = "/run/archiso"      # there only when Yutu runs from the USB drive (changes are kept in memory)
+
+# (label, commands that must exist, Arch package, why). Official repositories only.
+TOOL_CHECKS = (
+    ("git", ("git",), "git", "version control: every change can be seen and undone", True),
+    ("python", ("python3",), "python", "Python 3 with venv, for scripts and most starter projects", True),
+    ("build tools", ("gcc", "make", "pkg-config"), "base-devel", "compilers and make, needed to build many programs", True),
+    ("curl", ("curl",), "curl", "downloads; the assistant's installer needs it", True),
+    ("ripgrep", ("rg",), "ripgrep", "very fast code search (the assistant and editors use it)", False),
+    ("fd", ("fd",), "fd", "fast file finder", False),
+    ("jq", ("jq",), "jq", "read and change JSON files from the command line", False),
+    ("code hosting CLI", ("gh",), "github-cli", "clone, open pull requests and sign in to your code host from the terminal", False),
+    ("code editor", ("code",), "code", "open-source graphical code editor", False),
+)
+
+
+# ---------------------------------------------------------------- small helpers
+def home_dir(env=None):
+    env = os.environ if env is None else env
+    return env.get("HOME") or os.path.expanduser("~")
+
+
+def config_home(env=None):
+    env = os.environ if env is None else env
+    x = env.get("XDG_CONFIG_HOME", "")
+    return x if os.path.isabs(x) else os.path.join(home_dir(env), ".config")
+
+
+def ai_dir(env=None):
+    return os.path.join(config_home(env), "yutu", "ai")
+
+
+def assistant_config_dir(env=None):
+    env = os.environ if env is None else env
+    d = env.get("CLAUDE_CONFIG_DIR", "")
+    return d if os.path.isabs(d) else os.path.join(home_dir(env), ".claude")
+
+
+def projects_dir(env=None):
+    return os.path.join(home_dir(env), "Projects")
+
+
+def find_assistant(env=None, which=shutil.which):
+    """Path of the assistant's launcher, or None. Also looks in ~/.local/bin,
+    which a keybind's PATH often lacks."""
+    env = os.environ if env is None else env
+    found = which(ASSISTANT, path=env.get("PATH"))
+    if found:
+        return found
+    local = os.path.join(home_dir(env), ".local", "bin", ASSISTANT)
+    if os.path.isfile(local) and os.access(local, os.X_OK):
+        return local
+    return None
+
+
+def valid_project_name(name):
+    """Plain folder names only: letters, digits, '.', '_', '-'; no paths, no '..'."""
+    return bool(NAME_RE.match(name or "")) and ".." not in name
+
+
+def write_atomic(path, text, mode=0o644):
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".yutu-ai-", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def import_path(path, env=None):
+    """'@' import line text for a file: ~/... when under HOME, spaces escaped
+    with a backslash as the memory docs require."""
+    home = home_dir(env).rstrip("/")
+    p = path
+    if home and (p == home or p.startswith(home + "/")):
+        p = "~" + p[len(home):]
+    return "@" + p.replace(" ", "\\ ")
+
+
+# ---------------------------------------------------------------- instructions block
+def make_block(manual_path, env=None):
+    return "\n".join((
+        BLOCK_BEGIN,
+        "This computer runs Yutu. Follow the Yutu manual imported below (safe commands and rules).",
+        import_path(manual_path, env),
+        BLOCK_END,
+    )) + "\n"
+
+
+def has_block(text):
+    return BLOCK_BEGIN in text and BLOCK_END in text
+
+
+def add_block(text, block):
+    """Put our block into a CLAUDE.md text: replace an old one, else append.
+    Everything the user wrote stays as it was."""
+    if has_block(text):
+        start = text.index(BLOCK_BEGIN)
+        end = text.index(BLOCK_END, start) + len(BLOCK_END)
+        if end < len(text) and text[end] == "\n":
+            end += 1
+        return text[:start] + block + text[end:]
+    if text and not text.endswith("\n"):
+        text += "\n"
+    if text:
+        text += "\n"
+    return text + block
+
+
+def remove_block(text):
+    if not has_block(text):
+        return text
+    start = text.index(BLOCK_BEGIN)
+    end = text.index(BLOCK_END, start) + len(BLOCK_END)
+    if end < len(text) and text[end] == "\n":
+        end += 1
+    before = text[:start]
+    if before.endswith("\n\n"):
+        before = before[:-1]
+    return before + text[end:]
+
+
+def ensure_manual(env=None, skel=None, refresh=False):
+    """Copy the manual from /etc/skel when the user's copy is missing (users made
+    before Yutu shipped it). With refresh, replace it and keep the old one as .bak.
+    Returns a list of what was done."""
+    env = os.environ if env is None else env
+    skel = skel or env.get("YUTU_AI_SKEL") or SKEL_AI_DIR
+    dest = ai_dir(env)
+    done = []
+    for name in MANUAL_FILES:
+        src, dst = os.path.join(skel, name), os.path.join(dest, name)
+        if not os.path.isfile(src):
+            continue
+        if os.path.exists(dst) and not refresh:
+            continue
+        if os.path.exists(dst):
+            shutil.copy2(dst, dst + ".bak")
+        os.makedirs(dest, exist_ok=True)
+        shutil.copyfile(src, dst)
+        done.append("copied " + dst)
+    return done
+
+
+class NotEditable(OSError):
+    """A file yutu-ai must not change. An OSError, so every caller that already handles a file it cannot
+    write handles this too."""
+
+
+def read_settings_text(target):
+    """The assistant's own settings file, for a change. It is the person's file: one that is not plain UTF-8
+    text is refused, never rewritten with its unreadable characters replaced."""
+    try:
+        with open(target, encoding="utf-8") as f:
+            return f.read()
+    except UnicodeDecodeError:
+        raise NotEditable("%s is not plain UTF-8 text, so yutu-ai will not change it. Save it as UTF-8 (or move "
+                         "it away) and run this again." % target)
+    except IsADirectoryError:
+        raise NotEditable("%s is a folder, not a file; move it away and run this again." % target)
+
+
+def link(env=None, skel=None, refresh=False):
+    """Make the assistant read the Yutu manual: add our block to its user
+    CLAUDE.md. Idempotent; the user's own text is kept; the first time a file
+    that already existed is changed, a copy is kept as CLAUDE.md.yutu-backup."""
+    done = ensure_manual(env, skel, refresh)
+    manual = os.path.join(ai_dir(env), "AGENTS.md")
+    if not os.path.isfile(manual):
+        raise FileNotFoundError("the Yutu manual is missing (%s); reinstall Yutu's skel files" % manual)
+    target = os.path.realpath(os.path.join(assistant_config_dir(env), "CLAUDE.md"))
+    old = read_settings_text(target) if os.path.exists(target) else ""
+    new = add_block(old, make_block(manual, env))
+    if new != old:
+        if old and not os.path.exists(target + ".yutu-backup"):
+            shutil.copy2(target, target + ".yutu-backup")
+        write_atomic(target, new)
+        done.append("linked the Yutu manual into " + target)
+    else:
+        done.append("already linked: " + target)
+    return done
+
+
+def unlink(env=None):
+    target = os.path.realpath(os.path.join(assistant_config_dir(env), "CLAUDE.md"))
+    if not os.path.exists(target):
+        return ["nothing to do: %s does not exist" % target]
+    old = read_settings_text(target)
+    if not has_block(old):
+        return ["nothing to do: no Yutu block in " + target]
+    new = remove_block(old)
+    if new.strip():
+        write_atomic(target, new)
+        return ["removed the Yutu block from " + target]
+    os.unlink(target)
+    return ["removed " + target + " (it only held the Yutu block)"]
+
+
+def is_linked(env=None):
+    target = os.path.join(assistant_config_dir(env), "CLAUDE.md")
+    try:
+        with open(target, encoding="utf-8", errors="replace") as f:   # only looks; never writes
+            return has_block(f.read())
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------- new project
+GITIGNORE = {
+    "python": "__pycache__/\n*.pyc\n.venv/\n.env\n",
+    "web": "node_modules/\n.env\n",
+    "shell": ".env\n",
+    "empty": ".env\n",
+}
+RUN_HINT = {
+    "python": "python -m venv .venv && . .venv/bin/activate && python main.py",
+    "web": "python -m http.server 8000   (then open http://localhost:8000)",
+    "shell": "./main.sh",
+    "empty": "(nothing yet)",
+}
+
+
+def starter_files(name, kind):
+    """{relative path: (text, mode)} for a new project. Pure: no disk access."""
+    files = {}
+    if kind == "python":
+        files["main.py"] = ('"""%s: starter program."""\n\n\ndef main():\n    print("Hello from %s")\n\n\n'
+                            'if __name__ == "__main__":\n    main()\n' % (name, name), 0o644)
+    elif kind == "web":
+        files["index.html"] = ('<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8">\n'
+                               '  <meta name="viewport" content="width=device-width, initial-scale=1">\n'
+                               '  <title>%s</title>\n  <link rel="stylesheet" href="style.css">\n</head>\n<body>\n'
+                               '  <h1>%s</h1>\n  <script src="script.js"></script>\n</body>\n</html>\n'
+                               % (name, name), 0o644)
+        files["style.css"] = ("body { font-family: sans-serif; margin: 2rem; background: #0E1420; color: #F4F1EA; }\n", 0o644)
+        files["script.js"] = ("console.log(\"%s is running\");\n" % name, 0o644)
+    elif kind == "shell":
+        files["main.sh"] = ("#!/usr/bin/env bash\nset -euo pipefail\n\necho \"Hello from %s\"\n" % name, 0o755)
+    files["README.md"] = ("# %s\n\nRun it:\n\n    %s\n" % (name, RUN_HINT[kind]), 0o644)
+    files[".gitignore"] = (GITIGNORE[kind], 0o644)
+    files["AGENTS.md"] = ((
+        "# %s: notes for AI coding assistants\n\n"
+        "- Kind: %s. Run: `%s`\n"
+        "- This project is on Yutu; system rules are in ~/.config/yutu/ai/AGENTS.md.\n"
+        "- The owner is not a programmer: explain changes in plain words, keep steps small.\n"
+        "- Commit with git after each working step so every change can be undone.\n"
+        "- Python packages go in .venv only; ask before installing anything system-wide.\n"
+        "- Never put passwords, keys or tokens in the code; use a .env file (it is in .gitignore).\n"
+        % (name, kind, RUN_HINT[kind])), 0o644)
+    # Claude Code reads CLAUDE.md; this makes it read the shared AGENTS.md too
+    # (memory docs, "Share one file with other coding tools").
+    files["CLAUDE.md"] = ("@AGENTS.md\n", 0o644)
+    return files
+
+
+def new_project(name, kind="python", base=None, env=None, run=subprocess.run, which=shutil.which):
+    """Make base/name with starter files and git. Returns (path, list of notes).
+    Refuses bad names and folders that already have files in them."""
+    if not valid_project_name(name):
+        raise ValueError("project names may use letters, digits, '.', '_' and '-' (max 64), "
+                         "and must start with a letter or digit")
+    if kind not in PROJECT_KINDS:
+        raise ValueError("kind must be one of: " + ", ".join(PROJECT_KINDS))
+    base = base or projects_dir(env)
+    path = os.path.join(base, name)
+    if os.path.exists(path) and (not os.path.isdir(path) or os.listdir(path)):
+        raise FileExistsError("%s already exists and is not empty" % path)
+    os.makedirs(path, exist_ok=True)
+    notes = []
+    for rel, (text, mode) in starter_files(name, kind).items():
+        full = os.path.join(path, rel)
+        with open(full, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(full, mode)
+    git = which("git")
+    if git:
+        r = run([git, "init", "-q", "-b", "main", path], check=False)
+        if getattr(r, "returncode", 1) == 0:
+            notes.append("git repository started (branch main)")
+        else:
+            notes.append("git init failed; the files are there, run 'git init' yourself")
+    else:
+        notes.append("git is not installed (sudo pacman -S --needed git); the project has no history yet")
+    return path, notes
+
+
+# ---------------------------------------------------------------- terminal
+def terminal_argv(term, folder, command, title="Yutu AI", app_id=APP_ID, hold=False):
+    """Command line that opens `term` in `folder` running `command` (a list; empty: the login shell). Pure.
+    app_id None keeps the terminal's own window class; hold keeps the window open after `command` ends."""
+    command = list(command or ())
+    if term == "kitty":
+        return (["kitty"] + (["--class", app_id] if app_id else []) + ["--directory", folder]
+                + (["--title", title] if title else []) + (["--hold"] if hold else []) + command)
+    if term == "foot":
+        return (["foot"] + (["--app-id=" + app_id] if app_id else []) + ["--working-directory=" + folder]
+                + (["--title=" + title] if title else []) + (["--hold"] if hold else []) + command)
+    if term == "alacritty":
+        return (["alacritty"] + (["--class", app_id] if app_id else []) + ["--working-directory", folder]
+                + (["--title", title] if title else []) + (["--hold"] if hold else [])
+                + (["-e"] + command if command else []))
+    raise ValueError("unknown terminal: %r" % term)
+
+
+def graphics_3d_ok(cmdline_path=CMDLINE, nodes=RENDER_NODES, find=glob.glob):
+    """False when this start has no working 3D drawing: 'nomodeset' on the kernel command line (Yutu's safe
+    start) or no render device (/dev/dri/renderD*). Two quick reads; nothing keeps running."""
+    try:
+        with open(cmdline_path, encoding="utf-8", errors="replace") as f:
+            if "nomodeset" in f.read().split():
+                return False
+    except OSError:
+        pass
+    return bool(find(nodes))
+
+
+def terminal_order(which=shutil.which, gl_ok=None):
+    """Installed terminals in the order to try: foot first; without 3D, any other software-drawn one before the
+    OpenGL ones too."""
+    if gl_ok is None:
+        gl_ok = graphics_3d_ok()
+    found = [t for t in TERMINALS if which(t)]
+    if not gl_ok:
+        found.sort(key=lambda t: t in GL_TERMINALS)  # stable: keeps the order inside each group
+    return found
+
+
+def find_terminal(which=shutil.which, gl_ok=None):
+    order = terminal_order(which, gl_ok)
+    return order[0] if order else None
+
+
+def doctor_report(which=shutil.which):
+    """List of dicts, one per tool check. Pure apart from `which`."""
+    out = []
+    for label, cmds, pkg, why, essential in TOOL_CHECKS:
+        missing = [c for c in cmds if not which(c)]
+        out.append({"tool": label, "package": pkg, "ok": not missing, "missing": missing,
+                    "why": why, "essential": essential})
+    return out
+
+
+def install_hint(report):
+    pkgs = []
+    for r in report:
+        if not r["ok"] and r["package"] not in pkgs:
+            pkgs.append(r["package"])
+    return ("sudo pacman -S --needed " + " ".join(pkgs)) if pkgs else ""
+
+
+def assistant_version(path, run=subprocess.run):
+    try:
+        r = run([path, "--version"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return (r.stdout or "").strip().splitlines()[0] if (r.stdout or "").strip() else None
+
+
+def status_info(env=None, run=subprocess.run, which=shutil.which):
+    env = os.environ if env is None else env
+    path = find_assistant(env, which)
+    local_bin = os.path.join(home_dir(env), ".local", "bin")
+    return {
+        "assistant": "AI assistant",
+        "installed": bool(path),
+        "path": path,
+        "version": assistant_version(path, run) if path else None,
+        "manual": os.path.join(ai_dir(env), "AGENTS.md"),
+        "manual_present": os.path.isfile(os.path.join(ai_dir(env), "AGENTS.md")),
+        "linked": is_linked(env),
+        "projects": projects_dir(env),
+        "terminal": find_terminal(which),
+        "local_bin_on_path": local_bin in (env.get("PATH") or "").split(os.pathsep),
+    }
+
+
+# ---------------------------------------------------------------- setup
+SETUP_TEXT = """\
+yutu-ai setup: install %(name)s, an AI coding assistant made by Anthropic.
+
+What will happen if you type yes:
+  1. Download the official installer script from %(url)s
+     (the same command Anthropic gives at %(docs)s ).
+  2. Run it with bash as you (no sudo). It puts the program in ~/.local/bin/%(prog)s
+     and keeps it updated by itself.
+  3. Link Yutu's manual (~/.config/yutu/ai/AGENTS.md) so the assistant knows Yutu's
+     safe commands and rules.
+
+Good to know:
+  * Yutu does not include this program; it comes straight from Anthropic, under
+    Anthropic's own terms, which you accept when you sign in.
+  * Using it needs a paid Claude plan or an Anthropic Console account. The first
+    time you start it ('%(prog)s' or SUPER + A) it opens your browser to sign in.
+  * Nothing is sent anywhere until you type yes. Afterwards, what you type into the
+    assistant, and the files it reads, go to Anthropic to be answered.
+  * Remove it later: rm -f ~/.local/bin/%(prog)s; rm -rf ~/.local/share/claude
+    and 'yutu-ai unlink'.
+"""
+
+
+def missing_for_setup(which=shutil.which):
+    return [c for c in ("curl", "bash") if not which(c)]
+
+
+def setup_problem(which=shutil.which, euid=None, machine=None):
+    """Why it cannot be installed here: "root", "processor", "tools", or "" when it can."""
+    euid = os.geteuid() if euid is None else euid
+    if euid == 0:
+        return "root"
+    if (machine or platform.machine()).lower() not in ("x86_64", "amd64", "aarch64", "arm64"):
+        return "processor"
+    return "tools" if missing_for_setup(which) else ""
+
+
+def run_installer(run=subprocess.run, which=shutil.which):
+    """Download the official installer and run it. Call this only after the person said yes.
+    Returns (what failed, exit code): ("", 0), ("download", code) or ("installer", code)."""
+    tmpdir = tempfile.mkdtemp(prefix="yutu-ai-")
+    script = os.path.join(tmpdir, "install.sh")
+    try:
+        r = run([which("curl"), "-fsSL", "--proto", "=https", "--tlsv1.2", "-o", script, INSTALL_URL], check=False)
+        if r.returncode != 0 or not os.path.isfile(script) or os.path.getsize(script) == 0:
+            return "download", r.returncode
+        r = run([which("bash"), script], check=False)
+        return ("installer" if r.returncode != 0 else ""), r.returncode
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def setup(env=None, run=subprocess.run, ask=input, out=print, which=shutil.which,
+          is_tty=None, euid=None, machine=None, dry_run=False, do_link=True, reinstall=False):
+    """Explain, ask, and only on a typed 'yes' download and run the official installer.
+    Every outside effect goes through run/ask/out so tests can check that nothing runs."""
+    env = os.environ if env is None else env
+    is_tty = sys.stdin.isatty() if is_tty is None else is_tty
+    machine = (machine or platform.machine()).lower()
+    out(SETUP_TEXT % {"name": ASSISTANT_NAME, "url": INSTALL_URL, "docs": DOCS_URL, "prog": ASSISTANT})
+
+    existing = find_assistant(env, which)
+    if existing and not reinstall:
+        v = assistant_version(existing, run) or "version unknown"
+        out("%s is already installed: %s (%s). Use --reinstall to run the installer again." % (ASSISTANT_LABEL, existing, v))
+        return _setup_link(env, out, do_link, dry_run)
+
+    problem = setup_problem(which, euid, machine)
+    if problem == "root":
+        out("%s: do not run setup with sudo; the assistant installs for your own user. "
+            "Run 'yutu-ai setup' without sudo." % PROG)
+        return 1
+    if problem == "processor":
+        out("%s: this processor (%s) is not supported by the assistant (x64 or ARM64 only)." % (PROG, machine))
+        return 1
+    if problem == "tools":
+        missing = missing_for_setup(which)
+        out("%s: needs %s first: sudo pacman -S --needed %s" % (PROG, " and ".join(missing), " ".join(missing)))
+        return 1
+    if dry_run:
+        out("Dry run: would download %s and run it with bash. Nothing was done." % INSTALL_URL)
+        return _setup_link(env, out, do_link, dry_run)
+    if not is_tty:
+        out("%s: setup must be run in a terminal so you can answer. Open one and type: yutu-ai setup" % PROG)
+        return 1
+    try:
+        answer = ask("Type yes to download and run the official installer (anything else cancels): ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() != "yes":
+        out("Cancelled. Nothing was downloaded or changed.")
+        return 1
+
+    failed, code = run_installer(run, which)
+    if failed == "download":
+        out("%s: the download failed (no internet, or the site is down). Nothing was installed." % PROG)
+        return 1
+    if failed:
+        out("%s: the installer stopped with code %s. See %s for help." % (PROG, code, DOCS_URL))
+        return 1
+
+    path = find_assistant(env, which)
+    if path:
+        out("Installed: %s (%s)" % (path, assistant_version(path, run) or "version unknown"))
+    else:
+        out("The installer finished, but %s was not found yet. Open a new terminal and run: %s --version"
+            % (ASSISTANT, ASSISTANT))
+    rc = _setup_link(env, out, do_link, dry_run)
+    local_bin = os.path.join(home_dir(env), ".local", "bin")
+    if local_bin not in (env.get("PATH") or "").split(os.pathsep):
+        out("Tip: ~/.local/bin is not on your PATH in this shell. Add this line to ~/.bashrc:\n"
+            "  export PATH=\"$HOME/.local/bin:$PATH\"\n(SUPER + A and 'yutu-ai here' work without it.)")
+    out("Next: press SUPER + A, or run 'yutu-ai here' in a project folder. The first start signs you in.")
+    return rc
+
+
+def _setup_link(env, out, do_link, dry_run):
+    if not do_link:
+        return 0
+    if dry_run:
+        out("Dry run: would link the Yutu manual into %s" % os.path.join(assistant_config_dir(env), "CLAUDE.md"))
+        return 0
+    try:
+        for line in link(env):
+            out(line)
+    except OSError as e:
+        out("%s: could not link the Yutu manual: %s" % (PROG, plain_error(e)))
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------- the set-up window
+WINDOW_INTRO = "AI Code uses %s, an AI coding assistant made by Anthropic. It is not on this computer yet." % ASSISTANT_NAME
+WINDOW_STEPS = (
+    "Downloads the official installer from %s." % INSTALL_URL,
+    "Runs it for you only. No password is needed, and the assistant keeps itself up to date.",
+    "Gives the assistant Yutu's manual, so it knows Yutu's safe commands and rules.",
+)
+# What the person agrees to by pressing Install. These are SETUP_TEXT's own sentences ("type yes" is "press
+# Install" here); tea/tests/test_yutu_ai.py keeps the two in step. Do not reword them.
+WINDOW_NOTES = (
+    "Yutu does not include this program; it comes straight from Anthropic, under Anthropic's own terms, which "
+    "you accept when you sign in.",
+    "Using it needs a paid Claude plan or an Anthropic Console account.",
+    "Nothing is sent anywhere until you press Install. Afterwards, what you type into the assistant, and the "
+    "files it reads, go to Anthropic to be answered.",
+)
+WINDOW_LIVE = ("Yutu is running from the USB drive now, so what you install here is gone after a shutdown. "
+               "On a computer with Yutu installed it stays.")
+WINDOW_READY = ("It opens in a terminal window, where you ask in plain words. The first time, your browser asks "
+                "you to sign in. SUPER + A opens it too.")
+REMOVE_NAME = "Remove AI Code"
+WINDOW_LATER = "To take it away later, open \"%s\" in All apps (SUPER + D)." % REMOVE_NAME
+PROBLEM_TEXT = {
+    "root": "AI Code is added for one person, not for the administrator. Sign in as yourself and try again.",
+    "processor": "The assistant does not run on this computer's processor.",
+    "tools": "A part the download needs is missing from this computer (%s). Ask for help to add it.",
+}
+JOB_TEXT = {
+    "installed": "Done. AI Code is ready.",
+    "no manual": "AI Code is ready, but it could not be given Yutu's manual.",
+    "stopped": "Stopped. AI Code was not added.",
+    "download": "The download did not work. Check the internet connection and try again. Nothing was added.",
+    "installer": "The installer stopped before it was done. Check the internet connection and the free space, "
+                 "then try again.",
+    "stopped late": "Stopped, but AI Code was already added. Open it, or remove it if you do not want it.",
+    "installer late": "The installer ended with a problem, but AI Code was added. If it does not open, remove it "
+                      "and install it again.",
+    "not found": "The installer ended, but the assistant is not there. Please try again.",
+    "removed": "AI Code was removed. Your projects, and the assistant's own settings and history, are still here.",
+    "not removed": "AI Code could not be removed completely. Please try again.",
+    "other copy": "Another copy, which was not added here, is still on this computer.",
+    "broken": "Something went wrong. Please try again.",
+}
+
+
+def own_install(env=None):
+    """(launcher, program folder) the official installer makes for this user (see INSTALL_URL above)."""
+    home = home_dir(env)
+    return os.path.join(home, ".local", "bin", ASSISTANT), os.path.join(home, ".local", "share", ASSISTANT)
+
+
+# The dock, All apps and the plain launcher list show menu entries but not an entry's extra actions, so the way
+# back to Remove is an entry of its own, in this person's folder. TryExec hides it when the launcher is gone.
+REMOVE_ENTRY = """\
+[Desktop Entry]
+Type=Application
+Name=%s
+Comment=Take the AI coding assistant off this computer. It asks first
+Exec=%s window
+TryExec=%s
+Icon=%s
+Terminal=false
+Categories=Development;
+Keywords=uninstall;delete;assistant;coding;
+StartupNotify=false
+"""
+
+
+def remove_entry(env=None):
+    """Path of the menu entry "Remove AI Code"."""
+    env = os.environ if env is None else env
+    data = env.get("XDG_DATA_HOME", "")
+    data = data if os.path.isabs(data) else os.path.join(home_dir(env), ".local", "share")
+    return os.path.join(data, "applications", APP_ID + ".Remove.desktop")
+
+
+def add_remove_entry(env=None):
+    """Put "Remove AI Code" into All apps when the installer's own copy is here and the entry is not."""
+    launcher, path = own_install(env)[0], remove_entry(env)
+    if not os.access(launcher, os.X_OK) or os.path.lexists(path):
+        return
+    try:
+        write_atomic(path, REMOVE_ENTRY % (REMOVE_NAME, PROG, launcher, APP_ID))
+    except OSError as e:                    # the window reads whether it is there before it speaks of it
+        sys.stderr.write("%s: could not add the menu entry: %s\n" % (PROG, e))
+
+
+def remove_assistant(env=None):
+    """Take away what the installer added, our menu entry and the link to Yutu's manual. Projects and the assistant's own
+    settings and history (its folder in the home folder) stay. Raises OSError when something is left."""
+    if not os.path.isabs(home_dir(env)):
+        raise OSError("no home folder")
+    launcher, program = own_install(env)
+    if os.path.lexists(launcher):
+        os.unlink(launcher)
+    if os.path.islink(program):
+        os.unlink(program)                  # only the link: never what it points to
+    elif os.path.isdir(program):
+        shutil.rmtree(program)
+    if os.path.lexists(remove_entry(env)):
+        os.unlink(remove_entry(env))
+    # Last, and not allowed to undo the answer: the assistant is gone, so "not removed" would be untrue.
+    try:
+        unlink(env)
+    except OSError as e:
+        sys.stderr.write("%s: removed, but the Yutu block stays in the settings file: %s\n" % (PROG, plain_error(e)))
+
+
+def window_state(env=None, which=shutil.which, live=None, euid=None, machine=None):
+    """What the window shows, read from the computer now."""
+    problem = setup_problem(which, euid, machine)
+    text = PROBLEM_TEXT.get(problem, "")
+    return {"installed": bool(find_assistant(env, which)),
+            "removable": any(os.path.lexists(p) for p in own_install(env)),
+            "entry": os.path.isfile(remove_entry(env)),
+            "live": os.path.isdir(LIVE_MARK) if live is None else bool(live),
+            "problem": text % " and ".join(missing_for_setup(which)) if problem == "tools" else text}
+
+
+def window_view(state):
+    """Words and buttons for a window_state(). Pure, so it is tested.
+    main: (action, label, can be pressed); leave: the label of the button that closes the window."""
+    if state["installed"]:
+        text = WINDOW_READY + (" " + WINDOW_LATER if state["removable"] and state["entry"] else "")
+        return {"title": "AI Code is ready", "text": text, "explain": False, "live": False, "problem": "",
+                "main": ("open", "Open", True), "leave": "Close", "remove": state["removable"]}
+    return {"title": "Set up AI Code", "text": WINDOW_INTRO, "explain": True, "live": state["live"],
+            "problem": state["problem"], "main": ("install", "Install", not state["problem"]),
+            "leave": "Cancel", "remove": state["removable"]}
+
+
+class JobRunner:
+    """Runs a command like subprocess.run and can be stopped from another thread, with everything it started.
+    What the command says goes to the log of whoever started the window, not into the window."""
+
+    def __init__(self):
+        self.cancelled = False
+        self._proc = None
+        self._lock = threading.Lock()
+
+    def __call__(self, argv, **_kw):
+        with self._lock:                    # a stop between two commands must not start the next one
+            if self.cancelled:
+                return subprocess.CompletedProcess(argv, 1)
+            try:
+                self._proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, start_new_session=True)
+            except OSError:
+                return subprocess.CompletedProcess(argv, 127)
+        code = self._proc.wait()
+        with self._lock:
+            self._proc = None
+        return subprocess.CompletedProcess(argv, 1 if self.cancelled else code)
+
+    def cancel(self):
+        with self._lock:
+            self.cancelled = True
+            if self._proc is not None and self._proc.poll() is None:
+                try:
+                    os.killpg(self._proc.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+
+
+def window_job(what, env=None, run=None, which=shutil.which):
+    """Do what a button asks ("install" or "remove") and say how it went: a key of JOB_TEXT. The result is read
+    from the computer afterwards, not guessed from the exit code alone."""
+    run = run or JobRunner()
+    if what == "remove":
+        try:
+            remove_assistant(env)
+        except OSError as e:
+            sys.stderr.write("%s: could not remove: %s\n" % (PROG, e))
+            return "not removed"
+        return "other copy" if find_assistant(env, which) else "removed"
+    failed, code = run_installer(run, which)
+    stopped = getattr(run, "cancelled", False)
+    if failed and not stopped:
+        sys.stderr.write("%s: %s failed with code %s\n" % (PROG, failed, code))
+    if not find_assistant(env, which):
+        return "stopped" if stopped else failed or "not found"
+    # It is there, so the window will say "ready": finish our part, also when the installer was stopped or failed.
+    result = "stopped late" if stopped else "installer late" if failed else "installed"
+    add_remove_entry(env)
+    try:
+        link(env)
+    except OSError as e:
+        sys.stderr.write("%s: could not link the Yutu manual: %s\n" % (PROG, plain_error(e)))
+        return "no manual" if result == "installed" else result
+    return result
+
+
+def run_window(env=None):
+    """The set-up window. Raises ImportError, ValueError or RuntimeError when no window can be shown."""
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gio, GLib, Gtk
+    if not Gtk.init_check():
+        raise RuntimeError("no screen to open a window on")
+
+    def later(fn, *args):
+        GLib.idle_add(lambda: (fn(*args), GLib.SOURCE_REMOVE)[1])
+
+    def label(text="", *css):
+        w = Gtk.Label(label=text, xalign=0, wrap=True)
+        for c in css:
+            w.add_css_class(c)
+        return w
+
+    class Win(Adw.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="AI Code", default_width=600, default_height=600)
+            self.busy = ""
+            self.runner = None
+            self.action = "install"
+            self.title_label = label("", "title-2")
+            self.text = label()
+            self.live = label(WINDOW_LIVE)
+            self.problem = label("", "error")
+            self.explain = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.explain.append(label("What Install does", "heading"))
+            for i, t in enumerate(WINDOW_STEPS):
+                self.explain.append(label("%d. %s" % (i + 1, t)))
+            self.explain.append(label("Good to know", "heading"))
+            for t in WINDOW_NOTES:
+                self.explain.append(label(t))
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                          margin_top=12, margin_bottom=24, margin_start=24, margin_end=24)
+            for w in (self.title_label, self.text, self.problem, self.live, self.explain):
+                box.append(w)
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True,
+                                        child=Adw.Clamp(maximum_size=560, child=box))
+
+            # The buttons stay in sight under the text, however small the screen or large the letters.
+            self.spinner = Gtk.Spinner(visible=False)
+            self.status = label()
+            self.status.set_hexpand(True)
+            said = Gtk.Box(spacing=12)
+            said.append(self.spinner)
+            said.append(self.status)
+            self.remove_btn = Gtk.Button(label="Remove", hexpand=True, halign=Gtk.Align.START)
+            self.leave_btn = Gtk.Button(label="Cancel", hexpand=True, halign=Gtk.Align.END)
+            self.main_btn = Gtk.Button(label="Install")
+            self.main_btn.add_css_class("suggested-action")
+            self.remove_btn.connect("clicked", lambda *_: self.ask_remove())
+            self.leave_btn.connect("clicked", lambda *_: self.on_leave())
+            self.main_btn.connect("clicked", lambda *_: self.on_main())
+            buttons = Gtk.Box(spacing=12)
+            for w in (self.remove_btn, self.leave_btn, self.main_btn):
+                buttons.append(w)
+            foot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                           margin_top=12, margin_bottom=16, margin_start=24, margin_end=24)
+            foot.append(said)
+            foot.append(buttons)
+            view = Adw.ToolbarView()
+            view.add_top_bar(Adw.HeaderBar())
+            view.set_content(scroll)
+            view.add_bottom_bar(foot)
+            self.set_content(view)
+            self.connect("close-request", self.on_close)
+            self.fill()
+            self.leave_btn.grab_focus()             # a stray Enter must never mean "Install"
+
+        def fill(self):
+            v = window_view(window_state(env))
+            self.title_label.set_label(v["title"])
+            self.text.set_label(v["text"])
+            self.problem.set_label(v["problem"])
+            self.problem.set_visible(bool(v["problem"]))
+            self.live.set_visible(v["live"])
+            self.explain.set_visible(v["explain"])
+            self.action, words, ready = v["main"]
+            self.main_btn.set_label(words)
+            self.main_btn.set_sensitive(ready and not self.busy)
+            self.leave_btn.set_label("Cancel" if self.busy else v["leave"])
+            self.leave_btn.set_sensitive(self.busy != "remove")
+            self.remove_btn.set_visible(v["remove"])
+            self.remove_btn.set_sensitive(not self.busy)
+            self.spinner.set_visible(bool(self.busy))
+            self.spinner.set_spinning(bool(self.busy))
+
+        def on_main(self):
+            if self.action == "open":
+                try:
+                    subprocess.Popen([own_command(), "here", "--window"], start_new_session=True,
+                                     stdin=subprocess.DEVNULL)
+                except OSError:
+                    self.status.set_label(WINDOW_FAILED)
+                    return
+                self.close()
+            else:
+                self.start("install", "Downloading and installing. This can take a few minutes.")
+
+        def ask_remove(self):
+            d = Adw.AlertDialog(heading="Remove AI Code?",
+                                body="The assistant is taken off this computer. Your projects, and the "
+                                     "assistant's own settings and history, stay.")
+            d.add_response("cancel", "Keep it")
+            d.add_response("remove", "Remove")
+            d.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("cancel")
+            d.set_close_response("cancel")
+            d.connect("response", lambda _d, r: self.start("remove", "Removing.") if r == "remove" else None)
+            d.present(self)
+
+        def on_leave(self):
+            if self.busy:
+                self.runner.cancel()
+                self.status.set_label("Stopping.")
+                self.leave_btn.set_sensitive(False)
+            else:
+                self.close()
+
+        def on_close(self, *_):
+            if self.runner:
+                self.runner.cancel()
+            return False
+
+        # A job works in its own thread; everything it says to the window goes back through idle_add.
+        def start(self, what, words):
+            if self.busy:
+                return
+            self.busy = what
+            self.runner = JobRunner()
+            self.status.set_label(words)
+            self.fill()
+
+            def work():
+                try:
+                    result = window_job(what, env, self.runner)
+                except Exception as e:              # whatever it is, the window must not stay "busy"
+                    sys.stderr.write("%s: %s\n" % (PROG, e))
+                    result = "broken"
+                later(self.done, result)
+            threading.Thread(target=work, daemon=True).start()
+
+        def done(self, result):
+            self.busy = ""
+            self.runner = None
+            self.status.set_label(JOB_TEXT[result])
+            self.fill()
+
+    class App(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+        def do_activate(self):
+            win = self.get_active_window() or Win(self)      # a second click shows the window that is open
+            win.present()
+
+    return App().run([PROG])
+
+
+def own_command(which=shutil.which):
+    return which(PROG) or os.path.abspath(sys.argv[0])
+
+
+# ---------------------------------------------------------------- here
+def here(folder=None, window=False, extra=(), env=None, which=shutil.which,
+         popen=subprocess.Popen, execv=os.execv, is_tty=None, out=print, wait=None, gl_ok=None,
+         setup_window=None):
+    """Open the assistant in `folder`: in this terminal when there is one, else in a
+    new terminal window. Without the assistant, `setup_window` (main() gives run_window) shows the
+    set-up window; when no such window can be shown, a terminal window runs 'yutu-ai setup' instead.
+    A new window is watched for about 3 s: if the terminal quits with an error in that
+    time, the next terminal is tried (see open_window); when none stays open this
+    returns 1 and shows a notification instead of failing silently."""
+    wait = WINDOW_WAIT if wait is None else wait
+    env = os.environ if env is None else env
+    is_tty = sys.stdin.isatty() and sys.stdout.isatty() if is_tty is None else is_tty
+    window = window or not is_tty
+    if folder is None:
+        folder = projects_dir(env) if window else os.getcwd()
+        if folder == projects_dir(env):
+            os.makedirs(folder, exist_ok=True)
+    folder = os.path.abspath(os.path.expanduser(folder))
+    if not os.path.isdir(folder):
+        out("%s: no such folder: %s" % (PROG, folder))
+        return 1
+    path = find_assistant(env, which)
+    if path:
+        command = [path] + list(extra)
+        if window:
+            add_remove_entry(env)           # also for a copy that was set up in the terminal or by an older Yutu
+    else:
+        command = [own_command(which), "setup"]
+        if not window:
+            out("%s is not installed yet. Run: yutu-ai setup" % ASSISTANT_LABEL)
+            return 1
+        if setup_window:
+            try:
+                return setup_window(env)
+            except (ImportError, ValueError, RuntimeError) as e:
+                out("%s: the set-up window cannot be shown (%s); using a terminal" % (PROG, e))
+    if not window:
+        os.chdir(folder)
+        execv(command[0], command)
+        return 0  # only reached in tests
+    return 0 if open_window(command, folder, which=which, popen=popen, wait=wait, out=out, gl_ok=gl_ok) else 1
+
+
+# A terminal that cannot start (no OpenGL in a virtual machine, broken config) quits
+# within a second or two; one that started keeps running while the assistant runs.
+WINDOW_WAIT = 3.0
+WINDOW_FAILED = "AI Code could not open its window."
+TERMINAL_FAILED = "Terminal could not open its window."
+WINDOW_FAILED_BODY = "The window closed as soon as it opened. This computer may not have the graphics it needs."
+NO_TERMINAL_BODY = "No terminal program is installed. Ask for help to add one (the package is called foot)."
+
+
+def open_window(command, folder, title="Yutu AI", app_id=APP_ID, hold=False, which=shutil.which,
+                popen=subprocess.Popen, wait=WINDOW_WAIT, out=print, gl_ok=None, failed=WINDOW_FAILED):
+    """Open a terminal window in `folder` running `command`. Tries each installed terminal in turn (software-drawn
+    first) and moves on when one quits within `wait` seconds. Returns the terminal that
+    stayed open, or None after one notification that stays until it is closed. Nothing keeps running here."""
+    order = terminal_order(which, gl_ok)
+    if not order:
+        out("%s: no terminal found (install foot: sudo pacman -S --needed foot)" % PROG)
+        notify(failed, NO_TERMINAL_BODY, which, urgent=True)
+        return None
+    for term in order:
+        try:
+            proc = popen(terminal_argv(term, folder, command, title, app_id, hold), cwd=folder,
+                         start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        except OSError:
+            code = 127
+        else:
+            code = terminal_failed(proc, wait)
+        if not code:
+            return term
+        out("%s: the terminal (%s) stopped at once with code %d" % (PROG, term, code))
+    notify(failed, WINDOW_FAILED_BODY, which, urgent=True)
+    return None
+
+
+def terminal_failed(proc, wait=WINDOW_WAIT):
+    """Wait up to `wait` seconds. 0 when the terminal is still running (or ended well),
+    else its exit code. One short wait per click; nothing keeps running afterwards."""
+    if proc is None or not hasattr(proc, "wait"):
+        return 0
+    try:
+        code = proc.wait(timeout=wait)
+    except subprocess.TimeoutExpired:
+        return 0
+    return code if code else 0
+
+
+def notify(summary, body="", which=shutil.which, run=subprocess.run, urgent=False):
+    """A plain desktop notification; silently nothing when there is no notification tool.
+    urgent: stays on screen until it is closed (critical urgency, no time-out), so a problem can be read."""
+    tool = which("notify-send")
+    if not tool:
+        return False
+    extra = ["--urgency=critical", "--expire-time=0"] if urgent else []
+    try:
+        run([tool, "--app-name=AI Code", "--icon=utilities-terminal"] + extra + [summary, body],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def open_plain_terminal(folder=None, env=None, **kw):
+    """'yutu-ai terminal': the everyday Terminal with the same fallback as AI Code. The window keeps the
+    terminal's own class (foot, or kitty when foot is missing), so the dock shows it as Terminal, not as AI Code."""
+    env = os.environ if env is None else env
+    folder = os.path.abspath(os.path.expanduser(folder or home_dir(env)))
+    if not os.path.isdir(folder):
+        folder = home_dir(env)
+    return 0 if open_window([], folder, title=None, app_id=None, failed=TERMINAL_FAILED, **kw) else 1
+
+
+# ---------------------------------------------------------------- CLI
+def build_parser():
+    ap = argparse.ArgumentParser(
+        prog=PROG,
+        description="Connect Yutu to an AI coding assistant. Nothing is installed or sent "
+                    "without your yes.")
+    ap.add_argument("--version", action="version", version="%s %s" % (PROG, VERSION))
+    sub = ap.add_subparsers(dest="action", metavar="COMMAND")
+
+    p = sub.add_parser("setup", help="explain, then (after you type yes) run the official installer")
+    p.add_argument("--dry-run", action="store_true", help="only say what would happen")
+    p.add_argument("--no-link", action="store_true", help="do not link the Yutu manual")
+    p.add_argument("--reinstall", action="store_true", help="run the installer even if it is installed")
+
+    sub.add_parser("window", help="set up or remove the assistant in a small window")
+
+    p = sub.add_parser("status", help="is it installed, which version, is the manual linked")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("here", help="open the assistant in a folder (default: this one)")
+    p.add_argument("folder", nargs="?")
+    p.add_argument("--window", action="store_true",
+                   help="open a new terminal window (default ~/Projects when no folder is given)")
+    p.add_argument("extra", nargs=argparse.REMAINDER, help="after --: options passed to the assistant")
+
+    p = sub.add_parser("new", help="make ~/Projects/NAME with git and a starter file")
+    p.add_argument("name")
+    p.add_argument("--kind", choices=PROJECT_KINDS, default="python")
+    p.add_argument("--in", dest="base", help="parent folder (default ~/Projects)")
+
+    p = sub.add_parser("doctor", help="check git, python, build tools and friends")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--window", action="store_true", help="show the check in a new terminal window")
+
+    p = sub.add_parser("terminal", help="open a plain terminal window (works without 3D graphics too)")
+    p.add_argument("folder", nargs="?", help="folder to start in (default: your home folder)")
+
+    p = sub.add_parser("link", help="make the assistant read the Yutu manual")
+    p.add_argument("--refresh", action="store_true",
+                   help="also replace your copy of the manual with Yutu's (old one kept as .bak)")
+    sub.add_parser("unlink", help="stop the assistant reading the Yutu manual")
+
+    p = sub.add_parser("manual", help="print the Yutu manual for assistants")
+    p.add_argument("--json", action="store_true", help="print the machine-readable command list")
+    return ap
+
+
+def plain_error(e):
+    """'PATH: permission denied' rather than Python's '[Errno 13] Permission denied: PATH'."""
+    if isinstance(e, OSError) and e.strerror and e.filename:
+        return "%s: %s" % (e.filename, e.strerror.lower())
+    return str(e)
+
+
+def main(argv=None, env=None):
+    env = os.environ if env is None else env
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if not args.action:
+        ap.print_help()
+        return 2
+
+    if args.action == "setup":
+        return setup(env, dry_run=args.dry_run, do_link=not args.no_link, reinstall=args.reinstall)
+
+    if args.action == "window":
+        try:
+            return run_window(env)
+        except (ImportError, ValueError, RuntimeError) as e:
+            sys.stderr.write("%s: the set-up window cannot be shown (%s). Run: yutu-ai setup\n" % (PROG, e))
+            return 1
+
+    if args.action == "status":
+        info = status_info(env)
+        if args.json:
+            print(json.dumps(info, indent=2))
+            return 0
+        if info["installed"]:
+            print("%s: installed at %s (%s)" % (ASSISTANT_LABEL, info["path"], info["version"] or "version unknown"))
+        else:
+            print("%s: not installed. Run: yutu-ai setup" % ASSISTANT_LABEL)
+        print("Yutu manual: %s (%s)" % (info["manual"], "present" if info["manual_present"] else "missing"))
+        print("Linked into the assistant: %s" % ("yes" if info["linked"] else "no (run: yutu-ai link)"))
+        print("Projects folder: %s" % info["projects"])
+        print("Terminal for SUPER + A: %s" % (info["terminal"] or "none found"))
+        return 0 if info["installed"] else 1
+
+    if args.action == "here":
+        extra = [a for a in (args.extra or [])]
+        if extra and extra[0] == "--":
+            extra = extra[1:]
+        return here(args.folder, args.window, extra, env, setup_window=run_window)
+
+    if args.action == "new":
+        try:
+            path, notes = new_project(args.name, args.kind,
+                                      os.path.abspath(os.path.expanduser(args.base)) if args.base else None, env)
+        except (ValueError, FileExistsError, OSError) as e:
+            sys.stderr.write("%s: %s\n" % (PROG, e))
+            return 2 if isinstance(e, ValueError) else 1
+        print("Made %s (%s)" % (path, args.kind))
+        for n in notes:
+            print("  " + n)
+        print("Open it with the assistant: yutu-ai here %s" % path)
+        return 0
+
+    if args.action == "terminal":
+        return open_plain_terminal(args.folder, env)
+
+    if args.action == "doctor" and args.window:
+        folder = home_dir(env)
+        return 0 if open_window([own_command(), "doctor"], folder, title="Check coding tools", hold=True) else 1
+
+    if args.action == "doctor":
+        rep = doctor_report()
+        if args.json:
+            print(json.dumps({"checks": rep, "install": install_hint(rep)}, indent=2))
+        else:
+            for r in rep:
+                print("  %s %-12s %s" % ("ok " if r["ok"] else "-- ", r["tool"],
+                                         r["why"] if r["ok"] else "missing (%s): %s" % (r["package"], r["why"])))
+            print("  ok  node.js      not needed (the assistant is a native program)")
+            hint = install_hint(rep)
+            if hint:
+                print("To add the missing tools (asks for your password):\n  " + hint)
+            else:
+                print("All coding tools are here.")
+        return 1 if any(r["essential"] and not r["ok"] for r in rep) else 0
+
+    if args.action == "link":
+        try:
+            for line in link(env, refresh=args.refresh):
+                print(line)
+        except OSError as e:
+            sys.stderr.write("%s: %s\n" % (PROG, plain_error(e)))
+            return 1
+        return 0
+
+    if args.action == "unlink":
+        try:
+            for line in unlink(env):
+                print(line)
+        except OSError as e:
+            sys.stderr.write("%s: %s\n" % (PROG, plain_error(e)))
+            return 1
+        return 0
+
+    if args.action == "manual":
+        ensure_manual(env)
+        name = "commands.json" if args.json else "AGENTS.md"
+        path = os.path.join(ai_dir(env), name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                sys.stdout.write(f.read())
+        except OSError:
+            sys.stderr.write("%s: %s is missing\n" % (PROG, path))
+            return 1
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

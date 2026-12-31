@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Moon Gate (big-screen games)
+Comment=Full-screen game library for a TV or controller, no desktop running behind it
+Exec=/usr/local/bin/yutu-moon-gate
+TryExec=steam
+Type=Application
+DesktopNames=YutuMoonGate

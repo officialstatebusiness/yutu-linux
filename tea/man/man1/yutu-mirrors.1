@@ -1,0 +1,27 @@
+.TH "YUTU-MIRRORS" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-mirrors \- keep the package download list fresh and fast, safely
+.SH "SYNOPSIS"
+.RS 4
+.nf
+sudo yutu\-mirrors
+.fi
+.RE
+.SH "DESCRIPTION"
+Asks for up-to-date download servers, tries them from this computer and keeps the 10 fastest. The new list is written to a temporary file first and only replaces the old one when it holds at least 3 servers, so a run with no network never leaves an empty list behind. The old list is kept next to it. Run weekly by \fByutu\-mirrors.timer\fR.
+.PP
+To keep a list of your own, create /etc/yutu/mirrors-manual; yutu-mirrors then does nothing.
+.SH "OPTIONS"
+.TP
+\fB\-\-help\fR
+show the help.
+.SH "FILES"
+.RS 4
+.nf
+/etc/pacman.d/mirrorlist           the download list
+/etc/pacman.d/mirrorlist.yutu\-old  the list before the last change
+/etc/yutu/mirrors\-manual           present: leave the list alone
+.fi
+.RE
+.SH "SEE ALSO"
+tieguanyin(1)

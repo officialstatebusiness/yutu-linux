@@ -1,0 +1,58 @@
+.TH "GONGFU" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+gongfu \- detect this machine and tune Yutu for it, carefully
+.SH "SYNOPSIS"
+.RS 4
+.nf
+gongfu [\-\-dry\-run | \-\-apply | \-\-boot] [\-\-phase\-only] [\-\-revert] [\-\-config FILE] [\-v]
+gongfu \-\-detect [\-\-no\-id]
+.fi
+.RE
+.SH "DESCRIPTION"
+\fBgongfu\fR looks at the processor, graphics, memory, disks, battery and network of this computer and picks settings that suit it: power profile, memory and disk behaviour, game helpers and graphics driver options. It only prints what it would change unless \fB\-\-apply\fR is given, and every change it makes is recorded so \fB\-\-revert\fR can undo it.
+.PP
+At every start \fBgongfu.service\fR runs it with \fB\-\-boot\fR, which changes something only when the config says \fBmode = apply\fR, and never touches boot parameters. Run without options it also lists health notes: missing firmware, a disk swap used before memory compression, and similar.
+.SH "OPTIONS"
+.TP
+\fB\-\-dry\-run\fR
+only print what would change (the default).
+.TP
+\fB\-\-apply\fR
+really make the changes (needs admin rights).
+.TP
+\fB\-\-boot\fR
+used by gongfu.service: apply only when the config says so; never changes boot parameters.
+.TP
+\fB\-\-phase\-only\fR
+with --boot: only set the moon phase (used by gongfu-phase.service).
+.TP
+\fB\-\-revert\fR
+undo the recorded changes; add --apply to do it.
+.TP
+\fB\-\-detect\fR
+print the hardware profile as JSON.
+.TP
+\fB\-\-config FILE\fR
+read this config file instead of /etc/yutu/gongfu.conf.
+.TP
+\fB\-\-no\-id\fR
+leave the machine key out of the output (used by yutu-report).
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+say more.
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+show the help or the version.
+.SH "FILES"
+.RS 4
+.nf
+/etc/yutu/gongfu.conf          settings (each one documented in the file)
+/var/lib/yutu/gongfu\-state.json  what was changed, for \-\-revert
+/var/lib/yutu/hwprofile.json   the last hardware profile
+/var/lib/yutu/gongfu\-backup/   copies of files gongfu replaced
+.fi
+.RE
+.SH "EXIT STATUS"
+0 ok, 1 error, 2 bad usage.
+.SH "SEE ALSO"
+moonphase(1), yutu-bench(1), yutu-hwcheck(1)

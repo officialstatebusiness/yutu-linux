@@ -1,0 +1,75 @@
+{
+  "name": "Shanshui 山水",
+  "colors": {
+    "background": "#EDE6D6",
+    "surface": "#2E2A26",
+    "text": "#1E1B18",
+    "muted": "#6F675C",
+    "accent": "#26231F",
+    "accent2": "#9DB0A8",
+    "accent3": "#B8322A",
+    "urgent": "#A3241D"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "shanshui-mist",
+    "fps": 15,
+    "speed": 1.0,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "scroll",
+    "height": 32,
+    "opacity": 0.88,
+    "font_size": 13,
+    "left": [
+      "yutu",
+      "workspaces"
+    ],
+    "center": [
+      "clock",
+      "moonphase"
+    ],
+    "right": [
+      "power",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "tea"
+  },
+  "windows": {
+    "gaps_in": 6,
+    "gaps_out": 14,
+    "border_size": 1,
+    "rounding": 6,
+    "rounding_power": 2.0,
+    "border_colors": [
+      "#26231F",
+      "#6F675C"
+    ],
+    "border_angle": 90,
+    "inactive_border": "#6F675C44",
+    "inactive_opacity": 1.0,
+    "blur": false,
+    "shadow": true,
+    "shadow_range": 16,
+    "shadow_color": "#2E2A2630"
+  },
+  "animations": {
+    "style": "calm",
+    "speed": 1.0
+  },
+  "fonts": {
+    "title": "Ma Shan Zheng"
+  },
+  "widgets": {
+    "show": [
+      "moon"
+    ],
+    "corner": "top-left",
+    "scale": 1.0
+  },
+  "version": 1
+}

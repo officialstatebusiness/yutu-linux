@@ -1,0 +1,25 @@
+# Yutu OS - Da Hong Pao first-boot setup.
+# Runs once on the first boot of a new install (an empty /etc/machine-id).
+# Installed to /etc/systemd/system/; enable with:
+#   systemctl enable yutu-firstboot.service
+
+[Unit]
+Description=Yutu first start setup
+ConditionFirstBoot=yes
+After=systemd-sysusers.service systemd-tmpfiles-setup.service local-fs.target
+Before=display-manager.service greetd.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The login screen waits for this unit. A oneshot service has no start time limit unless one is set
+# (man systemd.service, TimeoutStartSec=), so a step that hangs would keep the login away for good.
+# After 2 minutes it is stopped and marked failed, and the login screen starts anyway.
+TimeoutStartSec=2min
+ExecStart=/usr/local/bin/yutu-firstboot
+# Journal only: on a start without the splash picture (safe start) the console shows what is written to it.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

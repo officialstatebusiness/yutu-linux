@@ -1,0 +1,32 @@
+[Unit]
+Description=Yutu quick settings and on-screen displays
+Documentation=file:///usr/local/share/quickmoon/README.md
+PartOf=graphical-session.target
+
+[Service]
+# Ready (sd_notify) as the very first thing: the daemon binds its socket and says READY before it reads a single
+# GTK library (quickmoon/app.py main, quickmoon/early.py). Build #13's VM still took 52 s from start to ready,
+# because READY waited for GTK and libadwaita to load from the live USB while the portals and the dock loaded the
+# same libraries. Now `systemctl --user start` and a bar click return at once; while GTK loads, volume and
+# brightness keys are done straight away and a bar click shows "Quick settings is starting", then the panel.
+# No After=/Wants=/Requires= on purpose: nothing slow (portals, graphical-session.target, time sync, network) may
+# hold the start back. GTK also starts without the desktop portal (quickmoon/app.py NO_PORTAL_ENV).
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/yutu-quick daemon
+# Messages (stderr) go to the journal under this name; start-up writes one timed line per step (quickmoon/app.py
+# StartLog): journalctl --user -t yutu-quick -b | grep start-up
+SyslogIdentifier=yutu-quick
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+# Room for a slow first start (software drawing with nomodeset, a busy first boot): build #12's VM took 57 s
+# with the old 90 s limit, and a start that runs out of time is killed and restarted, again and again.
+TimeoutStartSec=180
+# It sleeps between key presses (no timers, no polling); limits only guard against a leak.
+# Measured in build #12's VM: 134 MB in use, peak 152 MB, and 324 times slowed down at the old 150 MB
+# MemoryHigh. Software drawing (llvmpipe) needs more. MemoryHigh is where the kernel starts reclaiming, so it
+# sits well above normal use; MemoryMax stops a real leak.
+# Not niced: the pill must appear within a frame of the key press, even while a game loads the CPU.
+MemoryHigh=400M
+MemoryMax=600M

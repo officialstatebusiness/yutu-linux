@@ -1,0 +1,27 @@
+# Yutu OS - default look for GTK apps (GSettings vendor override).
+#
+# On Wayland, GTK 3 and GTK 4 read theme, icons, cursor and fonts from GSettings
+# (org.gnome.desktop.interface), not from ~/.config/gtk-*/settings.ini. These are only the
+# DEFAULTS: anything the user or Moon Mirror sets with `gsettings set` wins, and
+# `gsettings reset org.gnome.desktop.interface KEY` comes back here.
+#
+# Owned by Yutu, not by a package. To undo: delete this file, then run
+#   glib-compile-schemas /usr/share/glib-2.0/schemas
+# (glib2's pacman hook also recompiles on every package change that touches schemas).
+#
+# adw-gtk3      package adw-gtk-theme (extra). One theme for dark and light: it switches with
+#               gtk-application-prefer-dark-theme (Moon Mirror writes it per look in settings.ini).
+# Papirus-Light package papirus-icon-theme (extra). Dark looks use Papirus-Dark (Moon Mirror preset).
+# Breeze_Light  package breeze-cursors (extra). The window manager also syncs this key from XCURSOR_THEME.
+# Inter 10      package inter-font; 10 pt = 13.3 px at 96 dpi, docs/DESIGN.md 2.1 ("GTK gets Inter 10").
+# Sarasa Mono SC 10  package ttf-sarasa-gothic; DESIGN 2.1 mono 13 px.
+
+[org.gnome.desktop.interface]
+gtk-theme='adw-gtk3'
+icon-theme='Papirus-Light'
+cursor-theme='Breeze_Light'
+cursor-size=24
+font-name='Inter 10'
+document-font-name='Inter 10'
+monospace-font-name='Sarasa Mono SC 10'
+color-scheme='prefer-light'

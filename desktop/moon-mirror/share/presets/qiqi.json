@@ -1,0 +1,65 @@
+{
+  "name": "Qiqi 漆器",
+  "colors": {
+    "background": "#4A0D10",
+    "surface": "#2A0708",
+    "text": "#F5E6C8",
+    "muted": "#C9A97A",
+    "accent": "#D4A23A",
+    "accent2": "#8C1C1C",
+    "accent3": "#E8C468",
+    "urgent": "#FF5A4A"
+  },
+  "wallpaper": {
+    "kind": "image",
+    "file": "/usr/local/share/moonmirror/wallpapers/lacquer-lattice.png",
+    "fit": "cover"
+  },
+  "bar": {
+    "style": "lattice",
+    "height": 32,
+    "opacity": 0.95,
+    "left": [
+      "yutu",
+      "workspaces"
+    ],
+    "center": [
+      "clock"
+    ],
+    "right": [
+      "power",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "tea"
+  },
+  "windows": {
+    "gaps_in": 5,
+    "gaps_out": 10,
+    "border_size": 2,
+    "rounding": 3,
+    "rounding_power": 2.0,
+    "border_colors": [
+      "#D4A23A",
+      "#E8C468",
+      "#D4A23A"
+    ],
+    "border_angle": 90,
+    "inactive_border": "#C9A97A33",
+    "inactive_opacity": 1.0,
+    "blur": false,
+    "shadow": true,
+    "shadow_range": 12,
+    "shadow_color": "#150304CC"
+  },
+  "animations": {
+    "style": "snappy",
+    "speed": 1.0
+  },
+  "fonts": {
+    "title": "Ma Shan Zheng"
+  },
+  "version": 1
+}

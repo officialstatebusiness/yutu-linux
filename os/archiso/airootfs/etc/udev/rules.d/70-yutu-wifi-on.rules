@@ -1,0 +1,8 @@
+# Yutu live medium: start with the Wi-Fi radio switched on.
+# Some laptops remember "airplane mode" in their firmware (the airplane key),
+# so Wi-Fi came up soft-blocked and simply never showed any networks. When a
+# Wi-Fi radio switch appears and is soft-blocked, switch it on once. This only
+# runs when the switch appears (no background work); pressing the airplane key
+# later still works as normal. A hard block (a physical switch) cannot be
+# undone by software; the Wi-Fi window should say so.
+ACTION=="add", SUBSYSTEM=="rfkill", ATTR{type}=="wlan", ATTR{soft}=="1", ATTR{soft}="0"

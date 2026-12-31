@@ -1,0 +1,4 @@
+# Yutu live ISO only: the "yutu" live user may use sudo without a password,
+# like root on the Arch live medium. This file is not copied to the
+# installed system; yutu-install sets up normal sudo there.
+yutu ALL=(ALL:ALL) NOPASSWD: ALL

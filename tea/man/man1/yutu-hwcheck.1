@@ -1,0 +1,40 @@
+.TH "YUTU-HWCHECK" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-hwcheck \- check Yutu on a real computer and write one report
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-hwcheck [\-\-print | \-\-out FOLDER] [\-\-no\-menu] [\-\-no\-pad] [\-\-settle S] [\-\-idle S] [\-\-pad\-seconds S]
+.fi
+.RE
+.SH "DESCRIPTION"
+Run it on a computer started from the Yutu stick, with the game pad plugged in or paired. In about two minutes it measures start-up time, memory and idle processor use at the game menu, asks you to press every button of the game pad, and saves one text report in the folder "Yutu reports" on the stick (else in the home folder). Hardware addresses and other personal details are left out, as with yutu-report. Nothing on the computer is changed.
+.SH "OPTIONS"
+.TP
+\fB\-\-print\fR
+show the report, save nothing.
+.TP
+\fB\-\-out FOLDER\fR
+save the report in this folder.
+.TP
+\fB\-\-no\-menu\fR
+do not open the game menu before measuring.
+.TP
+\fB\-\-no\-pad\fR
+skip the game pad test.
+.TP
+\fB\-\-settle S\fR
+seconds to wait before measuring (default 20).
+.TP
+\fB\-\-idle S\fR
+seconds to measure (default 30).
+.TP
+\fB\-\-pad\-seconds S\fR
+time for the button test (default 90).
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+show the help or the version.
+.SH "EXIT STATUS"
+0 saved, 1 could not save, 2 bad usage.
+.SH "SEE ALSO"
+yutu-report(1), yutu-boottime(1)

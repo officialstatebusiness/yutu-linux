@@ -1,0 +1,59 @@
+#!/bin/sh
+# yutu-bar-open SECTION - what a click on a top-bar icon runs (wifi, bluetooth, sound, display, power,
+# session (shut down, restart, sleep, lock, log out), notifications; nothing = the whole quick settings panel).
+# Opens the quick settings panel (desktop/quick-moon) at that section, like the big desktops do it:
+#   - the same icon again closes the panel (toggle);
+#   - another icon while the panel is open switches it to that icon's section (build #12, picture 20: the old
+#     `panel open` left the panel as it was);
+#   - a click anywhere else closes it (the panel's own catcher layer, quickmoon/app.py).
+#
+# Why a helper and not the bare command: on the first real-hardware run (HP Omen, build #11) the bar icons
+# "did nothing" and left no trace. This helper
+#   - writes one line per click to the journal (journalctl -t yutu-bar), so the next run shows whether the
+#     click reached the bar and what failed;
+#   - falls back to the plain panel when the section argument is not known (older yutu-quick);
+#   - when the panel is still starting (slow first start, e.g. software drawing with nomodeset), says so at once
+#     in a notification and keeps waiting once more, instead of leaving the click dead for half a minute;
+#   - never fails silently: if the panel cannot open at all, a notification says so.
+# Cost: nothing until a click; one short shell per click.
+
+section="${1:-}"
+case "$section" in
+    ""|wifi|bluetooth|sound|display|power|session|notifications) ;;
+    *) section="" ;;
+esac
+# A try that took this many seconds or more was a slow start, not an old yutu-quick refusing the section.
+slow="${YUTU_BAR_SLOW:-8}"
+
+log() { command -v logger >/dev/null 2>&1 && logger -t yutu-bar -- "$*"; }
+note() { command -v notify-send >/dev/null 2>&1 && notify-send -a Yutu -i dialog-information "$1" "$2"; }
+# $1 toggle|open, $2 section or nothing. toggle for the click itself; open for the retries below, because a
+# retry follows a try that never reached the panel, and must not close what the click wanted open.
+quick_panel() {
+    if [ -n "$2" ]; then yutu-quick panel "$1" "$2" 2>/dev/null; else yutu-quick panel "$1" 2>/dev/null; fi
+}
+
+log "click ${section:-panel}"
+if ! command -v yutu-quick >/dev/null 2>&1; then
+    log "yutu-quick is not installed"
+    note "Quick settings is not installed" "The settings panel is missing from this system."
+    exit 1
+fi
+start=$(date +%s)
+quick_panel toggle "$section" && exit 0
+rc=$?
+took=$(( $(date +%s) - start ))
+if [ -n "$section" ] && { [ "$rc" -eq 2 ] || [ "$took" -lt "$slow" ]; }; then
+    # Refused at once: an older yutu-quick that has no sections. The whole panel still helps.
+    if quick_panel open ""; then
+        log "opened the panel without section $section"
+        exit 0
+    fi
+elif [ "$took" -ge "$slow" ]; then
+    log "the quick settings panel is slow to start (${took}s); waiting once more"
+    note "Quick settings is starting" "It opens in a moment."
+    quick_panel open "$section" && exit 0
+fi
+log "the quick settings panel did not open (systemctl --user status yutu-quick.service)"
+note "Quick settings did not open" "Please click again in a moment."
+exit 1

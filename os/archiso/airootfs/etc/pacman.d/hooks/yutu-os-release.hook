@@ -1,0 +1,17 @@
+# remove from airootfs!
+# Yutu: /etc/os-release belongs to Arch's "filesystem" package (a link to
+# /usr/lib/os-release), so a copy in airootfs would clash with it while the
+# ISO is built. Instead, replace it with the Yutu file after the packages are
+# installed. The source is /usr/local/share/yutu/os-release from airootfs.
+
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+
+[Action]
+Description = Setting the Yutu os-release...
+When = PostTransaction
+Depends = coreutils
+Exec = /bin/sh -c 'if [ -f /usr/local/share/yutu/os-release ]; then rm -f /etc/os-release && cp /usr/local/share/yutu/os-release /etc/os-release; fi'

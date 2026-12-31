@@ -1,0 +1,13 @@
+[Desktop Entry]
+# Yutu's own entry for the system monitor (package resources, extra, GPL-3.0-or-later): the same file name as the
+# package's entry, so this one, in /usr/local/share, is the one the dock and the app grid show. A plain name only.
+Type=Application
+Name=System monitor
+GenericName=System monitor
+Comment=What uses the processor, memory, disks, network and graphics card
+Exec=resources
+TryExec=resources
+Icon=utilities-system-monitor
+Terminal=false
+Categories=Utility;
+Keywords=processes;cpu;memory;ram;gpu;disk;network;task;monitor;

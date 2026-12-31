@@ -1,0 +1,18 @@
+# Yutu OS - record this start-up's time (tea/bin/yutu-boottime). Started by yutu-boottime.timer.
+[Unit]
+Description=Yutu start-up time history (/var/log/yutu-boottime.log)
+
+[Service]
+# simple, not oneshot: a oneshot started during start-up is itself a start-up job, so "Startup finished" could
+# never appear while it waited for it (seen in the VM 25 Dec 2026: start-up "not finished" for 5 minutes, logged
+# as 7 min). A simple service's job ends as soon as it starts, so start-up can finish while it waits.
+Type=simple
+ExecStart=/usr/local/bin/yutu-boottime
+Nice=19
+IOSchedulingClass=idle
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/log

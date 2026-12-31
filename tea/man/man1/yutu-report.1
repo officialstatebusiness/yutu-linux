@@ -1,0 +1,31 @@
+.TH "YUTU-REPORT" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-report \- save a plain text report about this computer
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-report [\-\-print] [\-\-no\-root] [\-\-quiet] [\-\-stick DEVICE]
+.fi
+.RE
+.SH "DESCRIPTION"
+Saves one text file that describes this computer and how Yutu started on it, on the Yutu stick when possible, so problems seen on one computer can be looked at later on another. Started from the app grid ("Save a report"); nothing to type. It only reads.
+.PP
+Known Wi-Fi network names, hardware addresses, Bluetooth device names, serial numbers, the machine id and passwords or keys are left out, shown as stand-ins such as [wifi name 1] or [address 2].
+.SH "OPTIONS"
+.TP
+\fB\-\-print\fR
+print the report instead of saving it (the same text, with the same things left out).
+.TP
+\fB\-\-no\-root\fR
+never ask for a password.
+.TP
+\fB\-\-quiet\fR
+no desktop notifications.
+.TP
+\fB\-\-stick DEVICE\fR
+treat this disk (or a partition of it) as the start-up stick.
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+show the help or the version.
+.SH "SEE ALSO"
+yutu-hwcheck(1)

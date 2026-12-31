@@ -1,0 +1,38 @@
+{
+  "name": "Yuehua 月华",
+  "colors": {
+    "background": "#F3F8FD",
+    "surface": "#DCEBFA",
+    "text": "#16283C",
+    "muted": "#4C6178",
+    "accent": "#3A8AC7",
+    "accent2": "#2B6FAB",
+    "accent3": "#39739F",
+    "urgent": "#B23A33"
+  },
+  "wallpaper": {
+    "kind": "image",
+    "file": "/usr/local/share/moonmirror/wallpapers/moonglow.png",
+    "fit": "cover"
+  },
+  "bar": {
+    "style": "floating",
+    "glow": 0.6
+  },
+  "windows": {
+    "border_colors": [
+      "#BFE0FA",
+      "#3A8AC7",
+      "#BFE0FA"
+    ],
+    "inactive_border": "#4C617833",
+    "shadow": true,
+    "shadow_range": 28,
+    "shadow_color": "#5FAEE866",
+    "border_size": 2,
+    "rounding": 12,
+    "inactive_opacity": 1.0,
+    "blur": false
+  },
+  "version": 1
+}

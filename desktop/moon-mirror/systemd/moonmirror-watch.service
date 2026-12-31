@@ -1,0 +1,14 @@
+[Unit]
+Description=Moon Mirror game-mode watcher (drops effects while a game runs)
+Documentation=file:///usr/local/share/moonmirror/README.md
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/moonmirror watch
+# If it stops, game mode must not stay stuck on.
+ExecStopPost=/usr/local/bin/moonmirror game off
+Restart=on-failure
+RestartSec=3
+Nice=5
+MemoryMax=80M

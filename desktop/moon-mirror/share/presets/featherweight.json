@@ -1,0 +1,42 @@
+{
+  "name": "Featherweight",
+  "wallpaper": {
+    "kind": "color",
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "attached",
+    "height": 28
+  },
+  "windows": {
+    "gaps_in": 2,
+    "gaps_out": 4,
+    "rounding": 0,
+    "border_colors": [
+      "#6E9BD1"
+    ],
+    "blur": false,
+    "shadow": false,
+    "inactive_opacity": 1.0,
+    "inactive_border": "#C9CED633",
+    "shadow_range": 10,
+    "shadow_color": "#0E1420CC"
+  },
+  "animations": {
+    "style": "off"
+  },
+  "performance": {
+    "lite_desktop": true
+  },
+  "colors": {
+    "background": "#0E1420",
+    "surface": "#1F4E8C",
+    "text": "#F4F1EA",
+    "muted": "#C9CED6",
+    "accent": "#6E9BD1",
+    "accent2": "#5FA37E",
+    "accent3": "#B87333",
+    "urgent": "#B23A33"
+  },
+  "version": 1
+}

@@ -1,0 +1,22 @@
+[Unit]
+Description=Yutu dock and app grid
+Documentation=file:///usr/local/bin/yutu-dock
+PartOf=graphical-session.target
+
+[Service]
+# Ready (sd_notify) once its control socket listens and the dock is on screen, so `yutu-dock grid` right after
+# `systemctl --user start` is answered.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/yutu-dock daemon
+Restart=on-failure
+RestartSec=2
+# No After=/Wants=/Requires= on purpose: nothing slow (portals, graphical-session.target, time sync, network) may
+# hold the start back. Room for a slow first start: build #13's VM took 54 s to ready (GTK loading from the live
+# USB at the same moment as the portals and the quick panel); the default 90 s limit would kill a slower first
+# boot and restart it again and again, with no dock meanwhile.
+TimeoutStartSec=180
+# Apps opened from the dock are started by the window manager (a dispatch), not by this service, so a restart of
+# the dock never closes them. It sleeps between events (no timers, no polling); the limits only guard a leak.
+MemoryHigh=200M
+MemoryMax=400M

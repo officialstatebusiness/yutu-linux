@@ -1,0 +1,39 @@
+/* the camera tracking screen */
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: #140308; color: #ffe9ea; font: 16px/1.4 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 56px 20px 8px; }
+h1 { margin: 0 auto 0 0; font-size: 22px; }
+a { color: #ff9aa0; }
+button, select { font: inherit; color: inherit; background: #2a0710; border: 2px solid #ff2430; border-radius: 8px; padding: 8px 14px; }
+main { display: flex; flex-wrap: wrap; gap: 20px; padding: 8px 20px; }
+canvas { width: min(640px, 100%); height: auto; background: #000; border: 2px solid #ff2430; border-radius: 10px; }
+section { flex: 1; min-width: 280px; }
+#big { margin: 0 0 8px; font-size: 24px; font-weight: 600; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 0; }
+dt { color: #c98d92; } dd { margin: 0; }
+ol { margin: 12px 0 0; padding-left: 20px; color: #5dff9a; max-height: 10em; overflow: hidden; }
+#targets { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 12px 20px 20px; }
+#targets button { min-height: 110px; font-size: 40px; }
+#targets button.hit { background: #0f5a32; border-color: #5dff9a; }
+#calib { position: fixed; inset: 0; z-index: 70; background: #000; }
+#calib[hidden] { display: none; }
+#calib i[hidden] { display: none; }
+#calib p { position: absolute; left: 0; right: 0; top: 30%; max-width: 44em; margin: 22px auto; padding: 0 24px; text-align: center; text-wrap: balance; font-size: 22px; }
+#calib i { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; background: radial-gradient(#fff 0 18%, #5dff9a 20% 100%); transition: left .3s, top .3s; }
+#senses { position: fixed; left: 50%; transform: translateX(-50%); top: 10px; z-index: 80; display: flex; gap: 14px; overflow: hidden; padding: 6px 16px; border-radius: 20px; background: #000; white-space: nowrap; }
+#senses[hidden] { display: none; }
+#senses .cam { color: #ff6b72; } #senses.hand .cam { color: #5dff9a; } #senses .mic { color: #ff6b72; }
+#senses i { position: absolute; left: 0; bottom: 0; height: 4px; width: 0; background: #5dff9a; }
+/* where each pointing finger is, and what it is on */
+.handpoint { position: fixed; left: 0; top: 0; z-index: 90; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; border: 3px solid #5dff9a; box-shadow: 0 0 12px #5dff9a, 0 0 2px #000 inset; pointer-events: none; transition: translate 28ms linear; }
+.handpoint.Left { border-color: #4dc3ff; box-shadow: 0 0 12px #4dc3ff, 0 0 2px #000 inset; } .handpoint.gaze { border-color: #ffd34d; box-shadow: 0 0 12px #ffd34d, 0 0 2px #000 inset; }
+.handpoint[hidden] { display: none; }
+.handpoint.down { background: #5dff9a; transform: scale(.7); }
+.hand-over { outline: 4px solid #5dff9a; outline-offset: 2px; }
+#options { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 4px 20px 8px; font-size: 14px; color: #c98d92; }
+#light { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 18px; color: #c98d92; }
+#light::before { content: ''; width: 18px; height: 18px; border-radius: 50%; background: #5a1a20; border: 2px solid #ff6b72; }
+#light.on { color: #5dff9a; } #light.on::before { background: #5dff9a; border-color: #5dff9a; box-shadow: 0 0 12px #5dff9a; }
+#start { margin: 0 20px 8px; padding: 22px; font-size: 30px; font-weight: 700; background: #0f5a32; border-color: #5dff9a; }
+#start small { display: block; font-size: 16px; font-weight: 400; }
+#start[hidden] { display: none; }

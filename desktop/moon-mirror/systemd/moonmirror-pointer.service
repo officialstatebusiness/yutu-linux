@@ -1,0 +1,18 @@
+[Unit]
+Description=Moon Mirror pointer effects (cursor trail and click effects overlay)
+Documentation=file:///usr/local/share/moonmirror/README.md
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Started by Moon Mirror only when a trail or click effect is chosen. Sleeps on the window manager's event
+# socket while idle; draws only while an effect is on screen; stops drawing in game mode.
+ExecStart=/usr/local/bin/moonmirror pointer
+Restart=on-failure
+RestartSec=3
+# Background work: never compete with a game for the CPU.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+MemoryHigh=120M
+MemoryMax=200M

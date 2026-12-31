@@ -1,0 +1,17 @@
+# Yutu first-boot service defaults. systemd applies presets when /etc/machine-id is
+# empty (the live ISO, and a fresh install's first boot); see systemd.preset(5).
+# Files numbered 10 win over systemd's own 90-systemd.preset.
+# Undo: delete this file.
+
+# Yutu uses NetworkManager. systemd's preset would also switch on systemd-networkd,
+# which then waits 2 minutes for a network it never manages and fails.
+disable systemd-networkd.service
+disable systemd-networkd-wait-online.service
+disable systemd-networkd.socket
+disable systemd-networkd-varlink.socket
+disable systemd-networkd-varlink-metrics.socket
+disable systemd-networkd-resolve-hook.socket
+
+# Freeze protection (earlyoom.service.d/yutu.conf) on the live system too,
+# not only after yutu-install.
+enable earlyoom.service

@@ -1,0 +1,7 @@
+NAME="Yutu"
+PRETTY_NAME="Yutu (Jade Rabbit)"
+ID=yutu
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;31;78;140"
+LOGO=yutu-mark

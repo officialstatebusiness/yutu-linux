@@ -1,0 +1,12 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name for every user: the
+# live user and the installed system alike, and users added later, with no per-user copy to go stale).
+# Hidden: starts the terminal's background server, which draws no window; not an app to click.
+Type=Application
+Name=Terminal Server
+Exec=foot --server
+Icon=utilities-terminal
+Terminal=false
+Categories=System;
+NoDisplay=true

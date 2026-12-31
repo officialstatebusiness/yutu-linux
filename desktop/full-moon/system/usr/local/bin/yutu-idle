@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# yutu-idle - small helpers for the lock screen and idle handling (Full Moon desktop).
+# Called by ~/.config/hypr/hypridle.conf, hyprlock.conf and yutu-lock.lua; nothing here runs on its own
+# or loops: each call does one thing and exits (lock-screen exits when the lock screen closes).
+#
+#   yutu-idle lock               lock now (through hypridle when it runs, so loginctl and SUPER + L
+#                                behave the same; otherwise start hyprlock directly)
+#   yutu-idle lock-screen        start hyprlock unless it already runs (hypridle's lock command) and
+#                                wait for it: logind's locked hint is set just before it starts and
+#                                cleared when it unlocks (exit 0). After any other exit the compositor
+#                                is asked once whether the session is still locked (hyprctl locked,
+#                                2 s limit) and the hint stays on only if it is; with no clear answer
+#                                an error exit clears the hint and a signal leaves it on (the session
+#                                then stays locked). Skipped for an account with
+#                                no password (the live ISO user), whose lock screen could never be
+#                                unlocked because Enter on an empty field is ignored (hyprlock.conf
+#                                ignore_empty_input)
+#   yutu-idle dim                backlight to 40 % of its current level, keyboard light off (saved)
+#   yutu-idle undim              put both back as they were
+#   yutu-idle sleep-if-battery   suspend only when a system battery exists and no charger is online
+#   yutu-idle battery-label [RRGGBB]
+#                                one short line for the lock screen ("Battery 82%", "Charging 64%",
+#                                "Plugged in 80%"); nothing when there is no system battery. Below
+#                                15 % on battery the line is coloured RRGGBB (the look's danger colour).
+#   yutu-idle locked-hint on|off tell logind the lock screen is up or gone (hypridle's on-lock and
+#                                on-unlock hooks), so apps can go quiet while nobody can see them
+#
+# YUTU_SYSFS (default /sys) is only for the tests in desktop/full-moon/tests/test_yutu_idle.py.
+set -u
+
+SYSFS="${YUTU_SYSFS:-/sys}"
+PS_DIR="$SYSFS/class/power_supply"
+KBD='*::kbd_backlight'
+DIM_PERCENT=40
+LOW_PERCENT=15
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+read_file() { # read_file PATH -> first line, or nothing
+    local line=""
+    [[ -r "$1" ]] && IFS= read -r line <"$1"
+    printf '%s' "$line"
+}
+
+# Sets BAT_COUNT, BAT_PERCENT (average of system batteries), BAT_STATUS (of the first), AC_ONLINE (0/1).
+# Peripheral batteries (mice, headsets: scope = Device) are ignored, as upower does.
+scan_power() {
+    BAT_COUNT=0 BAT_PERCENT=0 BAT_STATUS="" AC_ONLINE=0
+    local dev type scope cap sum=0
+    for dev in "$PS_DIR"/*; do
+        [[ -d "$dev" ]] || continue
+        type="$(read_file "$dev/type")"
+        scope="$(read_file "$dev/scope")"
+        [[ "$scope" == "Device" ]] && continue
+        case "$type" in
+            Battery)
+                [[ "$(read_file "$dev/present")" == "0" ]] && continue
+                cap="$(read_file "$dev/capacity")"
+                [[ "$cap" =~ ^[0-9]+$ ]] || continue
+                BAT_COUNT=$((BAT_COUNT + 1))
+                sum=$((sum + cap))
+                [[ -z "$BAT_STATUS" ]] && BAT_STATUS="$(read_file "$dev/status")"
+                ;;
+            Mains | USB | USB_C | USB_PD | USB_PD_DRP | Wireless)
+                [[ "$(read_file "$dev/online")" == "1" ]] && AC_ONLINE=1
+                ;;
+        esac
+    done
+    if ((BAT_COUNT > 0)); then
+        BAT_PERCENT=$((sum / BAT_COUNT))
+        ((BAT_PERCENT > 100)) && BAT_PERCENT=100
+        # A charging battery means power is connected even if no charger node says so.
+        [[ "$BAT_STATUS" == "Charging" ]] && AC_ONLINE=1
+    fi
+    return 0
+}
+
+# True only when `passwd -S` says this account has no password ("NP"). Any doubt (no passwd, an
+# error, another status) counts as "has a password", so the screen still locks.
+no_password() {
+    have passwd || return 1
+    local who status
+    who="$(id -un 2>/dev/null)" || return 1
+    status="$(passwd -S "$who" 2>/dev/null)" || return 1
+    read -r _ status _ <<<"$status"
+    [[ "$status" == "NP" ]]
+}
+
+cmd_lock_screen() {
+    pidof hyprlock >/dev/null 2>&1 && return 0
+    if no_password; then
+        # Seen in the live ISO (build #9, 16 Dec 2026): after 5 idle minutes the passwordless live
+        # user was locked out for good. Without a password a lock protects nothing anyway.
+        echo "yutu-idle: not locking: this account has no password, so the lock screen could not be unlocked" >&2
+        return 0
+    fi
+    have hyprlock || { echo "yutu-idle: hyprlock is not installed" >&2; return 1; }
+    run_locker
+}
+
+# Runs hyprlock and ties logind's locked hint to its life, so the hint cannot outlive the lock screen
+# even when hypridle (whose on-unlock hook also clears it) has died or been restarted meanwhile.
+#  - One locker at a time: a second lock request while this one is starting finds the flock held and
+#    returns (flock(1), util-linux: -n fails at once instead of waiting, -E sets the exit code used only
+#    for "held by another", so any other flock trouble still locks). The flock is dropped with the
+#    process, so a killed wrapper never leaves it behind. hyprlock does not inherit it (9>&-).
+#  - TERM, INT and HUP never cut the wait short: bash runs a trap only after the foreground command
+#    has finished (bash(1), SIGNALS), so the hint is cleared when hyprlock really exits, and the lock
+#    screen itself is never killed from here.
+#  - The flock is released as soon as hyprlock has exited, before the hint is cleared (busctl may take
+#    up to its 5 s timeout), so a new lock request in that moment is not turned away (a refused request
+#    could let the machine sleep unlocked); hypridle's on-lock hook sets the hint again once the new
+#    lock screen is up.
+#  - The hint is cleared only when the lock is gone. Exit 0 is an unlock, and the compositor already knows
+#    it when hyprlock exits, so it is not asked: hyprlock 0.9.8 src/core/hyprlock.cpp releaseSessionLock
+#    sends unlock-and-destroy (line 836) and then waits for a round trip (line 844), and Hyprland 0.57.2
+#    marks the session unlocked while it handles that request (src/protocols/SessionLock.cpp line 136),
+#    before it answers the round trip. hyprlock's only other way to exit 0, the compositor ending the lock
+#    (hyprlock.cpp onLockFinished, lines 853-872), comes after Hyprland has marked the session unlocked
+#    (SessionLock.cpp forceUnlock, lines 249-257).
+#  - Any other exit cannot tell on its own whether the session is still locked. An error exit (1:
+#    src/main.cpp lines 39, 76, 84, 95; exit(1) in hyprlock.cpp lines 351 and 400) can come after the lock
+#    (main.cpp line 95: an exception while running). A signal (status 128 or more, bash(1) EXIT STATUS: a
+#    crash, the out-of-memory killer, the compositor going away, after which hyprlock aborts through
+#    RASSERT on POLLHUP in hyprlock.cpp run) can come before hyprlock ever asked for the lock (it first
+#    gathers its background, lines 388-395). So the compositor is asked once, after hyprlock has exited,
+#    with `hyprctl locked`, which prints true or false (Hyprland 0.57.2 src/ipc/s1/Commands.cpp
+#    getIsLocked, lines 2038-2048, registered at line 2105; hyprctl/src/main.cpp request prints the reply
+#    and returns 0, lines 283-288). The answer is true from the moment a lock is asked for
+#    (SessionLock.cpp onLock, line 208, before the lock screen has drawn anything) until a lock screen
+#    unlocks (line 136) or the compositor ends the lock (line 250); a lock screen that dies without
+#    unlocking leaves it true (lines 118-119 only destroy the lock).
+#    After an error exit the hint stays on only when the answer is true; after a signal it is cleared only
+#    when the answer is false. Anything else keeps the rule of the exit status alone (an error exit
+#    clears the hint, a signal leaves it on until a lock screen really unlocks and hypridle's on-unlock
+#    hook clears it): no hyprctl or no timeout(1), HYPRLAND_INSTANCE_SIGNATURE unset (hyprctl main.cpp
+#    lines 520-525 print a message and return 1), no compositor at that address (lines 238-240, return 4),
+#    a failed hyprctl, other text, or no answer within the time limit. Either way the hint is not cleared
+#    while another hyprlock runs (clear_hint_unless_relocked).
+#  - The question never waits long and leaves nothing running: timeout(1) stops hyprctl after 2 s and
+#    kills it 1 s later if it is still there (hyprctl's own socket limit is 5 s, main.cpp line 213).
+#    hyprctl finds the compositor through HYPRLAND_INSTANCE_SIGNATURE (main.cpp lines 520-527, 234), which
+#    Hyprland puts in its own environment (src/Compositor.cpp line 215) and hands to every program it
+#    starts (src/config/supplementary/executor/Executor.cpp spawnRawProc, lines 173-205): SUPER + L
+#    without hypridle, and hypridle itself (yutu-lock.lua). That hypridle hands it on to its lock command
+#    is not shown by its own source (hypridle 0.1.8 src/core/Hypridle.cpp spawn, lines 286-296, uses a
+#    library that was not read); vm/checks/idle-lock-steps.md step 6 checks it on a running Yutu.
+run_locker() {
+    local runtime="${XDG_RUNTIME_DIR:-}" rc
+    if [[ -n "$runtime" ]] && have flock && { exec 9>"$runtime/yutu-idle-lock-screen.lock"; } 2>/dev/null; then
+        flock -n -E 75 9 || { (($? == 75)) && return 0; }
+    fi
+    trap ':' TERM INT HUP
+    set_locked_hint on
+    hyprlock 9>&-
+    rc=$?
+    exec 9>&-
+    if ((rc == 0)); then
+        set_locked_hint off
+    elif ((rc < 128)); then
+        ask_compositor
+        [[ "$COMPOSITOR_LOCKED" == "true" ]] || clear_hint_unless_relocked
+    else
+        ask_compositor
+        [[ "$COMPOSITOR_LOCKED" == "false" ]] && clear_hint_unless_relocked
+    fi
+    return "$rc"
+}
+
+# After a failed lock screen the hint is cleared only when no other hyprlock runs. The lock file is already
+# let go and the question can take up to 3 s, so a newer lock request (SUPER + L, hypridle) may meanwhile
+# have set the hint and started its own hyprlock, and Hyprland still answers false until that one asks for
+# the lock (it first gathers its background, hyprlock 0.9.8 src/core/hyprlock.cpp lines 388-395; the answer
+# turns true only in Hyprland 0.57.2 src/protocols/SessionLock.cpp onLock, line 208). This wrapper's own
+# hyprlock has exited and been waited for, so a hyprlock found now is a newer one (its wrapper clears the
+# hint when it exits) or one started by hand to take over a crashed lock (yutu-lock.lua line 56); either one
+# locks the screen. The lock file is not taken again for this check: that could turn the newer request
+# away. A short gap remains: a newer wrapper that has set the hint but not yet started hyprlock.
+clear_hint_unless_relocked() {
+    pidof hyprlock >/dev/null 2>&1 || set_locked_hint off
+}
+
+# Sets COMPOSITOR_LOCKED to true or false when the compositor answers clearly, otherwise to nothing.
+# Asked once, never in a loop (see run_locker).
+ask_compositor() {
+    COMPOSITOR_LOCKED=""
+    have timeout && have hyprctl || return 0
+    local answer
+    answer="$(timeout -k 1 2 hyprctl locked </dev/null 2>/dev/null)" || return 0
+    case "$answer" in
+        true | false) COMPOSITOR_LOCKED="$answer" ;;
+    esac
+    return 0
+}
+
+cmd_lock() {
+    if pidof hypridle >/dev/null 2>&1 && loginctl lock-session >/dev/null 2>&1; then
+        return 0
+    fi
+    cmd_lock_screen
+}
+
+cmd_dim() {
+    have brightnessctl || return 0
+    local cur target
+    cur="$(brightnessctl -c backlight get 2>/dev/null)"
+    if [[ "$cur" =~ ^[0-9]+$ ]] && ((cur > 1)); then
+        target=$((cur * DIM_PERCENT / 100))
+        ((target < 1)) && target=1
+        brightnessctl -q -s -c backlight set "$target" >/dev/null 2>&1
+    fi
+    brightnessctl -q -s -d "$KBD" set 0 >/dev/null 2>&1
+    return 0
+}
+
+cmd_undim() {
+    have brightnessctl || return 0
+    brightnessctl -q -r -c backlight >/dev/null 2>&1
+    brightnessctl -q -r -d "$KBD" >/dev/null 2>&1
+    return 0
+}
+
+cmd_sleep_if_battery() {
+    scan_power
+    if ((BAT_COUNT == 0)); then
+        echo "yutu-idle: no battery, not suspending" >&2
+        return 0
+    fi
+    if ((AC_ONLINE == 1)); then
+        echo "yutu-idle: on mains power, not suspending" >&2
+        return 0
+    fi
+    # logind refuses on its own if something holds a sleep inhibitor; hypridle's before_sleep_cmd locks first.
+    exec systemctl suspend
+}
+
+# logind keeps a "locked hint" per session that nothing sets on its own: hyprlock 0.9.8 and hypridle 0.1.8
+# never call SetLockedHint (checked in both sources), and logind only stores what the desktop reports
+# (org.freedesktop.login1(5), SetLockedHint: meant for the desktop to report lock and unlock). The session's
+# owner may set it without polkit (systemd v262 src/login/logind-session-dbus.c method_set_locked_hint: only
+# uid 0 or the session's own uid). The path session/auto is the caller's session, or else the user's display
+# session (logind-dbus.c manager_get_session_from_creds), the same session hypridle uses. busctl takes
+# true/false for a "b" argument and --timeout in seconds (busctl(1)). A failure changes nothing and is never
+# an error: the hint only helps apps behave, it locks nothing.
+set_locked_hint() {
+    local value
+    case "${1:-}" in
+        on) value=true ;;
+        off) value=false ;;
+        *) echo "yutu-idle: locked-hint takes on or off" >&2; return 2 ;;
+    esac
+    have busctl || return 0
+    busctl --system --quiet --timeout=5 call org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+        org.freedesktop.login1.Session SetLockedHint b "$value" >/dev/null 2>&1
+    return 0
+}
+
+cmd_battery_label() {
+    local color="${1:-}" text
+    [[ "$color" =~ ^[0-9A-Fa-f]{6}$ ]] || color=""
+    scan_power
+    ((BAT_COUNT == 0)) && return 0
+    if [[ "$BAT_STATUS" == "Charging" ]]; then
+        text="Charging ${BAT_PERCENT}%"
+    elif ((AC_ONLINE == 1)); then
+        text="Plugged in ${BAT_PERCENT}%"
+    else
+        text="Battery ${BAT_PERCENT}%"
+    fi
+    if ((AC_ONLINE == 0 && BAT_PERCENT < LOW_PERCENT)) && [[ -n "$color" ]]; then
+        printf '<span foreground="#%s">%s</span>\n' "$color" "$text"
+    else
+        printf '%s\n' "$text"
+    fi
+}
+
+case "${1:-}" in
+    lock) cmd_lock ;;
+    lock-screen) cmd_lock_screen ;;
+    dim) cmd_dim ;;
+    undim) cmd_undim ;;
+    sleep-if-battery) cmd_sleep_if_battery ;;
+    battery-label) shift; cmd_battery_label "${1:-}" ;;
+    locked-hint) shift; set_locked_hint "${1:-}" ;;
+    -h | --help | "")
+        sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+        ;;
+    *)
+        echo "yutu-idle: unknown command '$1' (try --help)" >&2
+        exit 2
+        ;;
+esac

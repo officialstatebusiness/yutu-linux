@@ -1,0 +1,192 @@
+/* Yutu login screen: layout, type, shape and motion (docs/DESIGN.md section 2).
+ * Colours: only the yutu_* role names, defined in full-moon-colors.css (and the optional
+ * /etc/greetd/yutu-greeter-colors.css), which are loaded before this file.
+ *
+ * Tokens used here and nowhere else:
+ *   type     12 small, 14 UI, 18 heading, 72 display (Inter, tabular figures), seal 18 Ma Shan Zheng
+ *   spacing  4 8 12 16 24 32
+ *   radius   r = 14: controls r-4 = 10, cards/menus r = 14, avatar and pills 999
+ *   level 2  1px border primary 35%, shadow 0 8px 32px canvas 55% (menus)
+ *   motion   quick 120ms moonrise, standard 240ms moonrise, exit 160ms tide
+ *            moonrise = cubic-bezier(0.22, 1, 0.36, 1), tide = cubic-bezier(0.45, 0, 0.25, 1)
+ */
+
+window.yutu-greeter {
+  background-color: @yutu_canvas;
+  /* still render of the Full Moon sky: a moon-glow behind the clock over the wallpaper gradient */
+  background-image:
+    radial-gradient(circle farthest-side at 50% 30%, alpha(@yutu_primary, 0.16), alpha(@yutu_primary, 0.05) 30%, alpha(@yutu_primary, 0) 70%),
+    linear-gradient(to bottom, @yutu_sky_top 0%, @yutu_canvas 45%, @yutu_sky_mid 72%, @yutu_sky_low 100%);
+  color: @yutu_text;
+  font-family: "Inter", "Noto Sans CJK SC", sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+}
+window.yutu-greeter.has-wallpaper { background-image: none; }
+.scrim { background-color: alpha(@yutu_canvas, 0.45); }
+
+.page { margin: 32px; }
+
+/* the seal: canvas-coloured characters cut out of a highlight chip, one per screen */
+.seal {
+  font-family: "Ma Shan Zheng", "Noto Sans CJK SC", serif;
+  font-size: 18px;
+  color: @yutu_canvas;
+  background-color: @yutu_highlight;
+  border-radius: 10px;
+  padding: 4px 8px;
+}
+
+.main { animation: yutu-rise 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes yutu-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+.clock {
+  font-size: 72px;
+  font-weight: 300;
+  font-feature-settings: "tnum" 1;
+  letter-spacing: -1px;
+}
+.date {
+  font-size: 14px;
+  color: @yutu_muted;
+  margin-top: 4px;
+}
+
+.avatar {
+  min-width: 96px;
+  min-height: 96px;
+  margin-top: 32px;
+  border-radius: 999px;
+  background-color: @yutu_raised;
+  box-shadow: inset 0 0 0 1px alpha(@yutu_primary, 0.35);
+}
+.avatar .initial {
+  font-size: 40px;
+  font-weight: 300;
+  color: @yutu_text;
+}
+
+.name-slot { margin-top: 16px; }
+.name { font-size: 18px; font-weight: 600; }
+menubutton.name > button {
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: @yutu_text;
+  padding: 4px 12px;
+  border-radius: 10px;
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+menubutton.name > button:hover { background-color: alpha(@yutu_text, 0.08); }
+
+.prompt { margin-top: 16px; transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1); }
+.prompt.busy { opacity: 0.6; }
+
+entry.field {
+  min-width: 280px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid alpha(@yutu_primary, 0.25);
+  background-color: @yutu_raised;
+  color: @yutu_text;
+  caret-color: @yutu_primary;
+  box-shadow: none;
+  outline: none;
+  transition: border-color 120ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+entry.field:focus-within {
+  border-color: @yutu_primary;
+  box-shadow: 0 0 0 2px alpha(@yutu_primary, 0.35);
+}
+entry.field > text > placeholder { color: alpha(@yutu_muted, 0.8); }
+entry.field image { color: @yutu_muted; }
+
+button.go {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 999px;
+  border: none;
+  background: none;
+  background-color: @yutu_primary_strong;
+  color: @yutu_text;
+  box-shadow: none;
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+button.go:hover { background-color: mix(@yutu_primary_strong, #FFFFFF, 0.06); }
+button.go:active { background-color: mix(@yutu_primary_strong, #000000, 0.06); }
+button.go:disabled { opacity: 0.55; }
+
+button.login {
+  min-width: 160px;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: none;
+  background: none;
+  background-color: @yutu_primary_strong;
+  color: @yutu_text;
+  font-weight: 500;
+  box-shadow: none;
+}
+button.login:hover { background-color: mix(@yutu_primary_strong, #FFFFFF, 0.06); }
+button.login:focus-visible { outline: 2px solid alpha(@yutu_primary, 0.8); outline-offset: 2px; }
+
+.message {
+  font-size: 12px;
+  color: @yutu_muted;
+  margin-top: 8px;
+}
+/* danger is never a large area; mixed toward text so small type keeps 4.5:1 on the canvas */
+.message.error { color: mix(@yutu_danger, @yutu_text, 0.4); }
+
+/* bottom row: session and power */
+menubutton.chrome > button {
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: @yutu_muted;
+  padding: 8px 12px;
+  border-radius: 10px;
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+menubutton.chrome > button:hover,
+menubutton.chrome > button:checked { background-color: alpha(@yutu_text, 0.08); color: @yutu_text; }
+menubutton > button:focus-visible { outline: 2px solid alpha(@yutu_primary, 0.8); outline-offset: 2px; }
+
+/* menus (elevation level 2) */
+popover > contents {
+  background-color: @yutu_overlay;
+  color: @yutu_text;
+  border: 1px solid alpha(@yutu_primary, 0.35);
+  border-radius: 14px;
+  box-shadow: 0 8px 32px alpha(@yutu_canvas, 0.55);
+  padding: 8px;
+}
+popover > arrow { background-color: @yutu_overlay; border: 1px solid alpha(@yutu_primary, 0.35); }
+popover button.item {
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: @yutu_text;
+  min-width: 200px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+popover button.item:hover,
+popover button.item:focus-visible { background-color: alpha(@yutu_text, 0.08); }
+popover button.item.current { background-color: alpha(@yutu_primary, 0.30); }
+popover .title { font-size: 14px; font-weight: 500; }
+popover .sub { font-size: 12px; color: @yutu_muted; }
+
+tooltip {
+  background-color: @yutu_overlay;
+  color: @yutu_text;
+  border-radius: 10px;
+  font-size: 12px;
+}

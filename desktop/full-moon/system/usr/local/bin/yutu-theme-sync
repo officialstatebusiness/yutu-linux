@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+# yutu-theme-sync - give Qt 5 and Qt 6 apps the colours, icons and fonts of the active Yutu look.
+#
+# GTK 3 (adw-gtk3 theme), GTK 4 / libadwaita, the bar, launcher and notifications already take the
+# look from the files Moon Mirror writes. Qt apps read none of those, so this tool translates them
+# into qt6ct / qt5ct files (QT_QPA_PLATFORMTHEME is set in ~/.config/hypr/yutu-theming.lua):
+#
+#   ~/.config/qt6ct/yutu-look.conf   colour scheme (21 QPalette roles, qt6ct/qt5ct "ColorScheme" format)
+#   ~/.config/qt5ct/yutu-look.conf   same, for Qt 5 apps
+#   ~/.config/qt6ct/qt6ct.conf       only the keys listed in MANAGED_KEYS, and only while the file says
+#   ~/.config/qt5ct/qt5ct.conf       [Yutu] managed=true (set it to false to take over by hand)
+#
+# Where the look comes from (first that exists wins; nothing is hard-coded except the last fallback):
+#   1. ~/.config/yutu/look-colors.json      roles written by Moon Mirror (planned, docs/DESIGN.md 2.4)
+#   2. ~/.config/gtk-3.0/gtk.css            the @define-color lines Moon Mirror writes today
+#   3. the Full Moon default look            (same values as skel kitty.conf), only until Moon Mirror ran
+# Icon theme and fonts: gsettings org.gnome.desktop.interface (what GTK uses on Wayland), then
+# ~/.config/gtk-3.0/settings.ini, then the Yutu defaults.
+#
+# Cost: runs once at login (hyprland add-on) and once after each look change (Moon Mirror hook);
+# about 40 ms of CPU, no daemon, no polling. Files are only rewritten when their text changes, and
+# always by rename, so qt6ct's own directory watcher (inotify, in each Qt app) reloads them live.
+#
+# Usage: yutu-theme-sync [--dry-run] [--quiet]
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+DEFAULTS = {
+    # Yuehua, the default look (look.py SCHEMA defaults). Used only when no look file exists yet.
+    "canvas": "#F3F8FD", "text": "#16283C", "muted": "#4C6178", "primary": "#3A8AC7",
+    "primary_strong": "#DCEBFA", "danger": "#B23A33",
+}
+DEFAULT_FONT = ("Inter", 10.0)
+DEFAULT_MONO = ("Sarasa Mono SC", 10.0)
+DEFAULT_ICONS = {True: "Papirus-Dark", False: "Papirus-Light"}
+
+MANAGED_KEYS = {
+    "Appearance": ("color_scheme_path", "custom_palette", "icon_theme", "style", "standard_dialogs"),
+    "Fonts": ("general", "fixed"),
+}
+
+HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$")
+DEFINE_RE = re.compile(r"^\s*@define-color\s+([a-z_]+)\s+(#[0-9A-Fa-f]{6,8})\s*;", re.M)
+THEME_RE = re.compile(r"^[\w.+-]{1,64}$")
+FONT_RE = re.compile(r"^([\w .'+-]{1,64}?)\s+(\d{1,2}(\.\d+)?)$", re.UNICODE)
+
+
+# ------------------------------------------------------------------ colour helpers
+
+def rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def to_hex(c):
+    return "#%02X%02X%02X" % tuple(max(0, min(255, round(v))) for v in c)
+
+
+def mix(a, b, t):
+    """a blended toward b by t (0 = a, 1 = b)."""
+    ca, cb = rgb(a), rgb(b)
+    return to_hex(tuple(x + (y - x) * t for x, y in zip(ca, cb)))
+
+
+def luma(h):
+    r, g, b = rgb(h)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def is_dark(h):
+    return luma(h) < 128
+
+
+def shade(h, amount, dark):
+    """docs/DESIGN.md 2.4: raised/overlay lighten on dark looks and darken on light looks."""
+    return mix(h, "#FFFFFF" if dark else "#000000", amount)
+
+
+def argb(h):
+    return "#ff" + h.lstrip("#")[:6].lower()
+
+
+# ------------------------------------------------------------------ reading the look
+
+def config_home(env):
+    return env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", "/"), ".config")
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def read_settings_ini(text):
+    out = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if "=" in line and not line.startswith(("#", ";", "[")):
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def roles_from_json(text):
+    """~/.config/yutu/look-colors.json: {"canvas": "#..", "text": .., "muted": .., "primary": ..,
+    "primary_strong": .., "danger": .., optional "raised", "overlay", "dark": bool}."""
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    roles = {k: v[:7] for k, v in data.items() if isinstance(v, str) and HEX_RE.match(v)}
+    if "canvas" not in roles or "text" not in roles:
+        return None
+    if isinstance(data.get("dark"), bool):
+        roles["dark"] = data["dark"]
+    return roles
+
+
+def roles_from_gtk_css(text):
+    """Moon Mirror's gtk-3.0/gtk.css (render.gtk_css): libadwaita colour names -> design roles."""
+    found = {name: value[:7] for name, value in DEFINE_RE.findall(text or "")}
+    pick = {"canvas": "window_bg_color", "text": "window_fg_color", "primary": "accent_color",
+            "primary_strong": "accent_bg_color", "danger": "destructive_bg_color", "raised": "card_bg_color",
+            "header": "headerbar_bg_color"}
+    roles = {role: found[name] for role, name in pick.items() if name in found}
+    if "primary_strong" not in roles and "theme_selected_bg_color" in found:
+        roles["primary_strong"] = found["theme_selected_bg_color"]
+    return roles
+
+
+def gsettings_get(key, runner):
+    try:
+        out = runner(["gsettings", "get", "org.gnome.desktop.interface", key])
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (out or "").strip()
+    if len(out) >= 2 and out[0] == out[-1] == "'":
+        return out[1:-1]
+    return None
+
+
+def default_runner(cmd):
+    if not shutil.which(cmd[0]):
+        return None
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
+
+
+def parse_font(value, fallback):
+    m = FONT_RE.match((value or "").strip())
+    if not m:
+        return fallback
+    return m.group(1).strip(), float(m.group(2))
+
+
+def load_look(env, runner=default_runner):
+    """Everything this tool needs, as one dict (pure apart from reading files and gsettings)."""
+    home = config_home(env)
+    roles = roles_from_json(read_text(os.path.join(home, "yutu", "look-colors.json")))
+    source = "look-colors.json"
+    if roles is None:
+        roles = roles_from_gtk_css(read_text(os.path.join(home, "gtk-3.0", "gtk.css")))
+        source = "gtk-3.0/gtk.css"
+        if "canvas" not in roles or "text" not in roles:
+            # The shipped skel gtk.css only sets accents; window colours come from the default look.
+            source = "default look" if not roles else "gtk-3.0/gtk.css + default look"
+    if "canvas" not in roles or "text" not in roles:
+        roles["canvas"], roles["text"] = DEFAULTS["canvas"], DEFAULTS["text"]
+        roles.setdefault("muted", DEFAULTS["muted"])
+    # gtk.css has no muted colour: derive it from the look's own text and canvas (never a fixed grey,
+    # which would vanish on the light looks).
+    roles.setdefault("muted", mix(roles["text"], roles["canvas"], 0.30))
+    for k in ("primary", "primary_strong", "danger"):
+        roles.setdefault(k, DEFAULTS[k])
+    ini = read_settings_ini(read_text(os.path.join(home, "gtk-3.0", "settings.ini")))
+    dark = roles.get("dark")
+    if not isinstance(dark, bool):
+        dark = is_dark(roles["canvas"])
+    roles["dark"] = dark
+
+    icons = gsettings_get("icon-theme", runner) or ini.get("gtk-icon-theme-name") or ""
+    if not THEME_RE.match(icons) or icons in ("Adwaita", "hicolor"):
+        # Adwaita is the stock fallback, not a Yutu choice: Qt gets the Papirus variant for the look.
+        icons = DEFAULT_ICONS[dark]
+    font = parse_font(gsettings_get("font-name", runner) or ini.get("gtk-font-name"), DEFAULT_FONT)
+    mono = parse_font(gsettings_get("monospace-font-name", runner), DEFAULT_MONO)
+    return {"roles": roles, "icons": icons, "font": font, "mono": mono, "source": source}
+
+
+# ------------------------------------------------------------------ writing Qt files
+
+# QPalette::ColorRole order (Qt 5.12+ and Qt 6; 21 roles, Accent is filled from Highlight by qt6ct).
+ROLE_ORDER = ("WindowText", "Button", "Light", "Midlight", "Dark", "Mid", "Text", "BrightText",
+              "ButtonText", "Base", "Window", "Shadow", "Highlight", "HighlightedText", "Link",
+              "LinkVisited", "AlternateBase", "NoRole", "ToolTipBase", "ToolTipText", "PlaceholderText")
+
+
+def palette(roles):
+    """Design roles (docs/DESIGN.md 2.4) -> three QPalette groups."""
+    dark = roles["dark"]
+    canvas, text = roles["canvas"], roles["text"]
+    raised = roles.get("raised") or shade(canvas, 0.06, dark)
+    overlay = roles.get("overlay") or shade(canvas, 0.10, dark)
+    muted = roles["muted"]
+    sel, sel_text = roles["primary_strong"], text
+    if abs(luma(sel) - luma(sel_text)) < 90:
+        # Light looks may pair dark text with a light surface: pick whichever of text/canvas reads.
+        sel_text = max((text, canvas), key=lambda c: abs(luma(c) - luma(sel)))
+    edge = "#000000"
+    active = {
+        "WindowText": text, "Button": shade(canvas, 0.08, dark), "Light": shade(canvas, 0.16, dark),
+        "Midlight": shade(canvas, 0.11, dark), "Dark": mix(canvas, edge, 0.35), "Mid": mix(canvas, edge, 0.18),
+        "Text": text, "BrightText": "#FFFFFF" if dark else "#000000", "ButtonText": text,
+        # Lists and text fields: one step below the window on dark looks, white-ish paper on light looks.
+        "Base": mix(canvas, edge, 0.12) if dark else shade(canvas, 0.55, True),
+        "Window": canvas, "Shadow": mix(canvas, edge, 0.60), "Highlight": sel, "HighlightedText": sel_text,
+        "Link": roles["primary"], "LinkVisited": mix(roles["primary"], muted, 0.45), "AlternateBase": raised,
+        "NoRole": canvas, "ToolTipBase": overlay, "ToolTipText": text, "PlaceholderText": muted,
+    }
+    disabled_text = mix(muted, canvas, 0.45)   # DESIGN 2.4: disabled = muted @ 55 %
+    disabled = dict(active, WindowText=disabled_text, Text=disabled_text, ButtonText=disabled_text,
+                    Highlight=raised, HighlightedText=disabled_text, PlaceholderText=disabled_text,
+                    Link=disabled_text)
+    inactive = dict(active)
+    return active, inactive, disabled
+
+
+def color_scheme_text(roles, header):
+    active, inactive, disabled = palette(roles)
+    row = lambda group: ", ".join(argb(group[r]) for r in ROLE_ORDER)
+    return "\n".join(["; " + header, "[ColorScheme]", "active_colors=" + row(active),
+                      "disabled_colors=" + row(disabled), "inactive_colors=" + row(inactive), ""])
+
+
+def qfont(family, size, qt):
+    """QFont::toString() text: Qt 6 uses OpenType weight 400 and 16 fields, Qt 5 weight 50 and 10."""
+    size = ("%g" % size)
+    if qt == 6:
+        return '"%s,%s,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"' % (family, size)
+    return '"%s,%s,-1,5,50,0,0,0,0,0"' % (family, size)
+
+
+def managed_values(look, qt):
+    tool = "qt%dct" % qt
+    return {
+        "Appearance": {"color_scheme_path": "~/.config/%s/yutu-look.conf" % tool, "custom_palette": "true",
+                       "icon_theme": look["icons"], "style": "Fusion",
+                       # File dialogs through the desktop portal: the same GTK chooser every app uses.
+                       "standard_dialogs": "xdgdesktopportal"},
+        "Fonts": {"general": qfont(*look["font"], qt), "fixed": qfont(*look["mono"], qt)},
+    }
+
+
+def update_ini(text, values, marker=("Yutu", "managed", "true")):
+    """Set values[section][key] in a QSettings-style INI text, keeping every other line as it is.
+    Returns (new_text, managed). A file that has [Yutu] managed=false is returned unchanged."""
+    lines = (text or "").splitlines()
+    section, managed_flag = None, None
+    for line in lines:
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            section = s[1:-1]
+        elif section == marker[0] and "=" in s and s.split("=", 1)[0].strip() == marker[1]:
+            managed_flag = s.split("=", 1)[1].strip().lower()
+    if text and managed_flag != "true":
+        # An existing file without the marker, or managed=false, belongs to the user.
+        return text, False
+    todo = {sec: dict(kv) for sec, kv in values.items()}
+    todo.setdefault(marker[0], {})[marker[1]] = marker[2]
+    out, section = [], None
+
+    def flush(sec):
+        for k, v in todo.pop(sec, {}).items():
+            out.append("%s=%s" % (k, v))
+
+    for line in lines:
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            if section is not None:
+                while out and not out[-1].strip():
+                    out.pop()
+                flush(section)
+                out.append("")
+            section = s[1:-1]
+            out.append(line)
+            continue
+        if section in todo and "=" in s and not s.startswith(("#", ";")):
+            k = s.split("=", 1)[0].strip()
+            if k in todo[section]:
+                out.append("%s=%s" % (k, todo[section].pop(k)))
+                continue
+        out.append(line)
+    if section is not None:
+        while out and not out[-1].strip():
+            out.pop()
+        flush(section)
+    for sec in list(todo):
+        if out and out[-1].strip():
+            out.append("")
+        out.append("[%s]" % sec)
+        flush(sec)
+    return "\n".join(out).strip("\n") + "\n", True
+
+
+def write_if_changed(path, text, dry_run):
+    if read_text(path) == text:
+        return False
+    if dry_run:
+        return True
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.tmp-%d" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    return True
+
+
+HEADER = "Made by yutu-theme-sync from the active Yutu look. Changes here are replaced."
+
+
+def sync(env=None, runner=default_runner, dry_run=False):
+    env = os.environ if env is None else env
+    look = load_look(env, runner)
+    home = config_home(env)
+    changed = []
+    scheme = color_scheme_text(look["roles"], HEADER)
+    for qt in (6, 5):
+        tool = "qt%dct" % qt
+        path = os.path.join(home, tool, "yutu-look.conf")
+        if write_if_changed(path, scheme, dry_run):
+            changed.append(path)
+        conf = os.path.join(home, tool, tool + ".conf")
+        new, managed = update_ini(read_text(conf), managed_values(look, qt))
+        if managed and write_if_changed(conf, new, dry_run):
+            changed.append(conf)
+    return look, changed
+
+
+def main(argv):
+    dry_run = "--dry-run" in argv
+    quiet = "--quiet" in argv
+    unknown = [a for a in argv if a not in ("--dry-run", "--quiet")]
+    if unknown:
+        print("usage: yutu-theme-sync [--dry-run] [--quiet]", file=sys.stderr)
+        return 2
+    try:
+        look, changed = sync(dry_run=dry_run)
+    except Exception as e:  # never break a login over theming
+        print("yutu-theme-sync: %s" % e, file=sys.stderr)
+        return 1
+    if not quiet:
+        verb = "would update" if dry_run else "updated"
+        print("look from %s; icons %s; font %s %g" % (look["source"], look["icons"], *look["font"]))
+        print("%s: %s" % (verb, ", ".join(changed) if changed else "nothing (already current)"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

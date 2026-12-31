@@ -1,0 +1,803 @@
+#!/usr/bin/env bash
+# tieguanyin - the Yutu OS update helper.
+#
+#   tieguanyin --check   Show pending updates. Changes nothing, no root needed.
+#   sudo tieguanyin      Take a Pu-erh (snapper) snapshot, run "pacman -Syu",
+#                        then take a matching "after" snapshot.
+#
+# pacman stays fully interactive: nothing is auto-confirmed.
+
+set -euo pipefail
+
+readonly PROG="tieguanyin"
+readonly SNAPPER_CONFIG="${TIEGUANYIN_SNAPPER_CONFIG:-root}"
+
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    C_RESET=$'\e[0m' C_BOLD=$'\e[1m' C_BLUE=$'\e[38;2;110;155;209m'
+    C_JADE=$'\e[38;2;95;163;126m' C_AMBER=$'\e[38;2;168;101;42m' C_RED=$'\e[38;2;178;58;51m'
+else
+    C_RESET="" C_BOLD="" C_BLUE="" C_JADE="" C_AMBER="" C_RED=""
+fi
+
+info() { printf '%s%s%s\n' "$C_BLUE" "$*" "$C_RESET"; }
+ok()   { printf '%s%s%s\n' "$C_JADE" "$*" "$C_RESET"; }
+warn() { printf '%s%s:%s %s\n' "$C_AMBER" "$PROG" "$C_RESET" "$*" >&2; }
+die()  { printf '%s%s:%s %s\n' "$C_RED" "$PROG" "$C_RESET" "$*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+${C_BOLD}tieguanyin${C_RESET} - Yutu update helper
+
+Usage:
+  tieguanyin --check          List pending updates (changes nothing)
+  sudo tieguanyin             Update the system with "pacman -Syu"
+  sudo tieguanyin --no-snapshot   Update without the Pu-erh snapshots
+  tieguanyin --check-boot     Check that every kernel and start-up image reached the boot folder
+  sudo tieguanyin --undo      Put back the package versions from before the last update
+  sudo tieguanyin --repair    After an update was cut off (power loss): clear its lock, mend its packages
+  tieguanyin --help
+
+Before and after updating, a Pu-erh snapshot (snapper, config "$SNAPPER_CONFIG")
+is taken if snapper is set up. If the snap-pac package is installed it already
+does this, so tieguanyin leaves snapshots to it. Roll back with snapper or by
+picking a snapshot in the boot menu (if grub-btrfs is installed).
+EOF
+}
+
+# Live USB only: the package signing keys are set up in the background after the
+# desktop starts (pacman-init.service), and pacman needs them to check packages.
+# "systemctl start" on that oneshot unit returns only when the keys are ready (at
+# once if they already are). On an installed system there is no such unit: no-op.
+LIVE_MARK=/run/archiso
+LIVE_KEYS_UNIT=/etc/systemd/system/pacman-init.service
+wait_for_live_keys() {
+    [[ -e "$LIVE_MARK" || -e "$LIVE_KEYS_UNIT" ]] || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+    systemctl is-active --quiet pacman-init.service && return 0
+    info "Getting the software keys ready... (this can take a minute or two on the live USB)"
+    systemctl start pacman-init.service \
+        || die "the software keys could not be set up. See: systemctl status pacman-init.service"
+}
+
+# The package lists on this computer (not checkupdates' private copy) were refreshed without a full update:
+# "pacman -Sy" on its own, another tool, or an update stopped at pacman's question. Installing anything now
+# brings it in at the new version against the older parts of the rest of the system: the partial update the
+# Arch Wiki warns about ("Partial upgrades are unsupported"), a classic way programs stop starting.
+partial_notice() {
+    local ahead
+    ahead="$(pacman -Qu 2>/dev/null | grep -c . || true)"
+    [[ "$ahead" =~ ^[0-9]+$ ]] && ((ahead > 0)) || return 0
+    warn "the package lists here are newer than $ahead installed package(s): they were refreshed without a full update."
+    warn "Until \"sudo tieguanyin\" has run, install nothing with \"pacman -S\": a program installed now can need"
+    warn "newer parts than the rest of the system has, and stop starting (a partial update)."
+    return 0
+}
+
+show_updates() {
+    command -v pacman >/dev/null 2>&1 || die "pacman not found (tieguanyin runs on Yutu)"
+    local out rc=0
+    if command -v checkupdates >/dev/null 2>&1; then
+        # checkupdates syncs a private copy of the package lists, so the real
+        # system is not touched. Exit code 2 means "no updates".
+        out="$(checkupdates 2>&1)" || rc=$?
+        if [[ $rc -eq 2 ]]; then ok "Your tea is fresh: no updates waiting."; return 0; fi
+        [[ $rc -eq 0 ]] || die "checkupdates failed: $out"
+    else
+        warn "checkupdates (package pacman-contrib) not found; showing updates from the last sync only"
+        out="$(pacman -Qu 2>/dev/null || true)"
+        if [[ -z "$out" ]]; then ok "No updates known since the last sync."; return 0; fi
+    fi
+    local count
+    count="$(printf '%s\n' "$out" | grep -c . || true)"
+    info "$count update(s) waiting:"
+    printf '%s\n' "$out"
+    driver_notes "$out"
+    news_notes
+    partial_notice
+    info "Run \"sudo tieguanyin\" to install them."
+}
+
+# Warn about graphics driver versions with known problems (/usr/local/share/yutu/driver-notes.conf).
+# $1 = update lines as checkupdates prints them: "name old -> new". Only prints; never stops anything.
+driver_notes() {
+    local updates=$1 notes=${TIEGUANYIN_DRIVER_NOTES:-/usr/local/share/yutu/driver-notes.conf}
+    [[ -r "$notes" && -n "$updates" ]] || return 0
+    local pkg old arrow new major npkg lo hi msg
+    while read -r pkg old arrow new; do
+        [[ "$arrow" == "->" && -n "$new" ]] || continue
+        new=${new#*:}                        # drop an epoch ("1:595.1-1")
+        major=${new%%.*}
+        [[ "$major" =~ ^[0-9]+$ ]] || continue
+        while read -r npkg lo hi msg; do
+            [[ -z "$npkg" || "$npkg" == \#* ]] && continue
+            [[ "$npkg" == "$pkg" && "$lo" =~ ^[0-9]+$ && "$hi" =~ ^[0-9]+$ ]] || continue
+            if (( major >= lo && major <= hi )); then
+                warn "graphics driver $pkg $old -> $new: $msg"
+            fi
+        done < "$notes"
+    done <<< "$updates"
+}
+
+# News from the base system's makers that may ask for a hand step before an update ("read the news before you
+# update": the base system's own maintenance guide). Prints news items newer than the last full update in
+# /var/log/pacman.log (or the newest 3 when there is none). Only prints; offline, it says so and goes on.
+# $1 = "pause": wait for Enter after printing news (only when a person is at the terminal).
+news_notes() {
+    local feed=${TIEGUANYIN_NEWS_FEED:-https://archlinux.org/feeds/news/}   # brandlint: ok (the base system's own news address)
+    local log=${TIEGUANYIN_PACMAN_LOG:-/var/log/pacman.log} xml out
+    command -v curl >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 || return 0
+    if ! xml="$(curl -fsSL --max-time 10 "$feed" 2>/dev/null)"; then
+        warn "could not read the update news (offline?). If an update asks for a hand step, the news page says what."
+        return 0
+    fi
+    out="$(printf '%s' "$xml" | python3 -I -c '
+import email.utils, re, sys, xml.etree.ElementTree as ET
+since = None
+try:
+    for line in open(sys.argv[1], errors="replace"):
+        if "starting full system upgrade" in line:
+            since = line[1:line.index("]")]
+except (OSError, ValueError):
+    pass
+import datetime
+def stamp(t):
+    try:
+        return datetime.datetime.fromisoformat(re.sub(r"([+-]\d\d)(\d\d)$", r"\1:\2", t))
+    except ValueError:
+        return None
+s = stamp(since) if since else None
+if s is not None and s.tzinfo is None:
+    s = s.replace(tzinfo=datetime.timezone.utc)
+try:
+    items = ET.fromstring(sys.stdin.read()).iter("item")
+except ET.ParseError:
+    sys.exit(0)
+rows = []
+for it in items:
+    title, date = it.findtext("title", "").strip(), it.findtext("pubDate", "")
+    try:
+        d = email.utils.parsedate_to_datetime(date)
+    except (TypeError, ValueError):
+        continue
+    if s is None or (d.tzinfo is not None and d > s):
+        rows.append("  %s  %s" % (d.strftime("%Y-%m-%d"), title))
+print("\n".join(rows if s is not None else rows[:3]))
+' "$log" 2>/dev/null)" || return 0
+    [[ -n "$out" ]] || return 0
+    warn "update news since your last update (read it first: one may ask for a hand step):"
+    printf '%s\n' "$out" >&2
+    if [[ "${1:-}" == pause && -t 0 && -t 1 ]]; then
+        read -r -p "Press Enter to go on with the update, or Ctrl+C to stop. " _ || true
+    fi
+}
+
+# /boot is often a small separate partition (the EFI one). pacman checks space for package files, but the start-up
+# images mkinitcpio writes after the update are not package files: if /boot fills up half way, the computer may not
+# start. Stop before changing anything when /boot has less free than twice its biggest kernel or start-up image.
+# Source: Arch Wiki "mkinitcpio" and "EFI system partition" (size and full-partition notes).
+boot_space_ok() {
+    local boot="${TIEGUANYIN_BOOT:-/boot}" f size big=0 free need
+    [[ -d "$boot" ]] || return 0
+    for f in "$boot"/initramfs-*.img "$boot"/vmlinuz-* "$boot"/*/initramfs-*.img "$boot"/*/vmlinuz-*; do
+        [[ -f "$f" ]] || continue
+        size=$(( $(stat -c %s -- "$f" 2>/dev/null || stat -f %z -- "$f") / 1024 ))
+        (( size > big )) && big=$size
+    done
+    (( big > 0 )) || return 0
+    free=$(df -Pk -- "$boot" | awk 'NR==2 {print $4}')
+    [[ "$free" =~ ^[0-9]+$ ]] || return 0
+    need=$(( big * 2 ))
+    if (( free < need )); then
+        warn "$boot has $(( free / 1024 )) MB free; the update needs about $(( need / 1024 )) MB there for new start-up images."
+        warn "Free space in $boot first (for example an old *-fallback.img you do not use), then run tieguanyin again."
+        return 1
+    fi
+    return 0
+}
+
+# A main disk that fills up half way through an update leaves packages half written: the classic broken rolling
+# system. pacman checks the size of the packages it installs, but not the download cache it fills first, nor the
+# room Pu-erh snapshots keep holding (on btrfs the old files stay until the snapshot goes). So ask for a margin:
+# TIEGUANYIN_MIN_FREE_MB (3 GB) free on the main disk and on the package cache's disk.
+root_space_ok() {
+    local need_mb="${TIEGUANYIN_MIN_FREE_MB:-3072}" dir free low="" seen=" " dev
+    for dir in "${TIEGUANYIN_ROOT:-/}" "${TIEGUANYIN_CACHE:-/var/cache/pacman/pkg}"; do
+        [[ -d "$dir" ]] || continue
+        dev=$(df -Pk -- "$dir" 2>/dev/null | awk 'NR==2 {print $1}')
+        [[ "$seen" == *" $dev "* ]] && continue
+        seen+="$dev "
+        free=$(df -Pk -- "$dir" 2>/dev/null | awk 'NR==2 {print $4}')
+        [[ "$free" =~ ^[0-9]+$ ]] || continue
+        if (( free / 1024 < need_mb )); then
+            warn "$dir has $(( free / 1024 )) MB free; an update wants about $need_mb MB there."
+            low=1
+        fi
+    done
+    [[ -z "$low" ]] && return 0
+    warn "Make room first: \"sudo paccache -rk1\" keeps only the newest copy of each downloaded package,"
+    warn "and old Pu-erh snapshots can go (\"sudo snapper list\", then \"sudo snapper delete <number>\")."
+    if [[ -t 0 && -t 1 ]]; then
+        local answer=""
+        read -r -p "Update anyway? [y/N] " answer || true
+        [[ "$answer" == [yY]* ]] && return 0
+    fi
+    return 1
+}
+
+# The classic way an update leaves a computer that will not start: the kernel package is updated while the
+# boot partition is not mounted, so the new kernel lands in the empty /boot folder on the main disk and the
+# boot menu keeps starting the old kernel, whose modules are gone (no Wi-Fi, no USB). Stop before changing
+# anything when /etc/fstab lists /boot, /efi or /boot/efi (without noauto) and it is not mounted.
+# Source: Arch Wiki "Pacman/Tips and tricks" and "EFI system partition" (mount before updating the kernel).
+boot_mounted_ok() {
+    local fstab="${TIEGUANYIN_FSTAB:-/etc/fstab}" mounts="${TIEGUANYIN_MOUNTS:-/proc/self/mounts}"
+    local _dev dir _type opts missing=()
+    [[ -r "$fstab" && -r "$mounts" ]] || return 0
+    while read -r _dev dir _type opts _; do
+        [[ -z "$_dev" || "$_dev" == \#* ]] && continue
+        case "$dir" in /boot | /efi | /boot/efi) ;; *) continue ;; esac
+        [[ ",$opts," == *,noauto,* ]] && continue
+        awk -v d="$dir" '$2 == d { found = 1 } END { exit !found }' "$mounts" || missing+=("$dir")
+    done <"$fstab"
+    ((${#missing[@]} == 0)) && return 0
+    warn "${missing[*]} is not mounted. A kernel update now would not reach the boot menu."
+    warn "Mount it first (sudo mount ${missing[0]}), then run tieguanyin again."
+    return 1
+}
+
+# A long-unused system can have software keys too old to check the new packages ("invalid or corrupted
+# package (PGP signature)"). The fix the Arch Wiki gives is to update the keyring package first.
+# $1 = pending updates as checkupdates prints them.
+keyring_outdated() {
+    grep -q '^archlinux-keyring ' <<<"${1:-}"
+}
+
+# After the update: did each installed kernel reach the boot folder, with a start-up image built after it?
+# Only the usual layout is checked (/boot/vmlinuz-NAME + /boot/initramfs-NAME.img); other layouts (one-file
+# images) are left alone. Old module folders kept for the running kernel (kernel-modules-hook) share the
+# name, so a kernel is fine when ANY of its module folders holds the same file as the boot folder.
+# Prints what is wrong and returns 1 when the computer may not start.
+boot_files_ok() {
+    local boot="${TIEGUANYIN_BOOT:-/boot}" mods="${TIEGUANYIN_MODULES:-/usr/lib/modules}"
+    local d name k img bad=0
+    local copied=" " seen=" "   # names between spaces (no arrays by name: the tests also run under bash 3.2)
+    for d in "$mods"/*/; do
+        d="${d%/}"
+        [[ -r "$d/pkgbase" && -r "$d/vmlinuz" ]] || continue
+        name="$(<"$d/pkgbase")"
+        [[ "$name" =~ ^[A-Za-z0-9._+-]+$ ]] || continue
+        k="$boot/vmlinuz-$name"
+        [[ -e "$k" ]] || continue
+        [[ "$seen" == *" $name "* ]] || seen+="$name "
+        cmp -s -- "$d/vmlinuz" "$k" && copied+="$name "
+    done
+    for name in $seen; do
+        k="$boot/vmlinuz-$name" img="$boot/initramfs-$name.img"
+        if [[ "$copied" != *" $name "* ]]; then
+            warn "the new $name kernel did not reach $k."
+            bad=1
+        elif [[ ! -s "$img" ]]; then
+            warn "the start-up image $img is missing or empty."
+            bad=1
+        elif [[ "$img" -ot "$k" ]]; then
+            warn "the start-up image $img is older than its kernel: it was not rebuilt."
+            bad=1
+        fi
+    done
+    if ((bad)); then
+        warn "Do NOT restart yet. Run: sudo mkinitcpio -P   (it rebuilds the start-up images; then check again"
+        warn "with: sudo tieguanyin --check-boot). If it fails, the Pu-erh \"before\" snapshot is the way back."
+        return 1
+    fi
+    return 0
+}
+
+# Drivers built on this computer for each kernel (DKMS: the graphics card's nvidia-open-dkms, some Wi-Fi and
+# game pad drivers). A kernel update rebuilds them; when that fails (no matching headers package, a driver too
+# old for the new kernel), the computer starts without the driver: on a desktop whose screen hangs off the
+# graphics card, that is a black screen. Checks that every DKMS driver is "installed" for every kernel.
+# Prints what is wrong and returns 1. No dkms: nothing to check.
+dkms_ok() {
+    local mods="${TIEGUANYIN_MODULES:-/usr/lib/modules}" status d kver mod line found bad=0 modlist=" "
+    command -v dkms >/dev/null 2>&1 || return 0
+    status="$(dkms status 2>/dev/null)" || return 0
+    [[ -n "$status" ]] || return 0
+    # "nvidia/580.105.08, 6.18.2-arch1-1, x86_64: installed"  or  "nvidia/580.105.08: added"
+    while IFS= read -r line; do
+        mod="${line%%[,:]*}"
+        [[ "$mod" == */* && "$modlist" != *" $mod "* ]] && modlist+="$mod "
+    done <<<"$status"
+    for d in "$mods"/*/; do
+        d="${d%/}"
+        [[ -r "$d/pkgbase" && -r "$d/vmlinuz" ]] || continue
+        # Only kernels a package owns: the running kernel's folder kept after an update (kernel-modules-hook)
+        # is a copy that belongs to no package, and DKMS rightly no longer builds for it.
+        if command -v pacman >/dev/null 2>&1 && ! pacman -Qqo -- "$d/vmlinuz" >/dev/null 2>&1; then
+            continue
+        fi
+        kver="${d##*/}"
+        for mod in $modlist; do
+            found=0
+            while IFS= read -r line; do
+                [[ "$line" == "$mod, $kver, "*": installed"* ]] && found=1
+            done <<<"$status"
+            if ((!found)); then
+                warn "the ${mod%%/*} driver was not built for the kernel $kver ($(<"$d/pkgbase"))."
+                bad=1
+            fi
+        done
+    done
+    ((bad)) || return 0
+    warn "Do NOT restart yet: that kernel would start without the driver (on a graphics card: a black screen)."
+    warn "Build it with: sudo dkms autoinstall -k KERNEL-VERSION   (it needs the kernel's headers package,"
+    warn "e.g. linux-headers). If it fails, the Pu-erh \"before\" snapshot or \"sudo tieguanyin --undo\" is the way back."
+    return 1
+}
+
+# Says when a restart is due: the running kernel's modules are gone (a game pad or USB stick plugged in now may
+# not work until the restart) or a newer kernel waits in the boot folder.
+restart_notice() {
+    local boot="${TIEGUANYIN_BOOT:-/boot}" mods="${TIEGUANYIN_MODULES:-/usr/lib/modules}" rel name
+    rel="${TIEGUANYIN_UNAME:-$(uname -r)}"
+    if [[ ! -d "$mods/$rel" ]]; then
+        info "Restart soon: the running kernel's parts were replaced, so new devices (game pads, USB sticks) may not work until you do."
+        return 0
+    fi
+    [[ -r "$mods/$rel/pkgbase" && -r "$mods/$rel/vmlinuz" ]] || return 0
+    name="$(<"$mods/$rel/pkgbase")"
+    if [[ -e "$boot/vmlinuz-$name" ]] && ! cmp -s -- "$mods/$rel/vmlinuz" "$boot/vmlinuz-$name"; then
+        info "A new kernel was installed: restart when it suits you to start using it."
+    fi
+    return 0
+}
+
+# Settings files an update could not replace because they were changed here (pacman keeps the new one beside
+# it as NAME.pacnew). Left unmerged, a service can start with an old setting it no longer understands.
+# $1 = a file made just before the update: only newer .pacnew files are listed.
+pacnew_notice() {
+    local since=$1 etc="${TIEGUANYIN_ETC:-/etc}" list
+    [[ -e "$since" ]] || return 0
+    list="$(find "$etc" -xdev -name '*.pacnew' -newer "$since" 2>/dev/null | sort)"
+    [[ -n "$list" ]] || return 0
+    warn "these settings files have a new version waiting beside them (.pacnew):"
+    local f
+    while IFS= read -r f; do printf '  %s\n' "$f" >&2; done <<<"$list"
+    warn "compare and merge them with: sudo pacdiff   (from pacman-contrib)"
+}
+
+# Services that failed: often the first sign an update needs a hand step.
+failed_notice() {
+    command -v systemctl >/dev/null 2>&1 || return 0
+    local list
+    list="$(systemctl --failed --plain --no-legend 2>/dev/null | awk '{print $1}')"
+    [[ -n "$list" ]] || return 0
+    warn "these services are not running (failed): $(tr '\n' ' ' <<<"$list")"
+    warn "see why with: systemctl status NAME"
+}
+
+# A laptop that runs out of battery half way through pacman leaves half-written packages, and it may not start.
+# Stop before changing anything when the computer runs on a battery below TIEGUANYIN_MIN_BATTERY percent (30)
+# and no charger is plugged in. A game pad's or mouse's battery (scope Device) does not count.
+battery_ok() {
+    local ps="${TIEGUANYIN_SYSFS:-/sys}/class/power_supply" min="${TIEGUANYIN_MIN_BATTERY:-30}"
+    local d type pct status low="" mains=""
+    [[ -d "$ps" ]] || return 0
+    for d in "$ps"/*; do
+        [[ -r "$d/type" ]] || continue
+        type="$(cat "$d/type" 2>/dev/null || true)"
+        [[ "$(cat "$d/scope" 2>/dev/null || true)" == Device ]] && continue
+        case "$type" in
+            Battery)
+                [[ "$(cat "$d/present" 2>/dev/null || true)" == 0 ]] && continue
+                status="$(cat "$d/status" 2>/dev/null || true)"
+                # "Not charging" is a plugged-in laptop holding its charge limit.
+                case "$status" in Charging | Full | "Not charging") mains=1 ;; esac
+                pct="$(cat "$d/capacity" 2>/dev/null || true)"
+                if [[ "$pct" =~ ^[0-9]+$ ]] && ((pct < min)); then low="$pct"; fi
+                ;;
+            Mains | USB*)
+                [[ "$(cat "$d/online" 2>/dev/null || true)" == 1 ]] && mains=1
+                ;;
+        esac
+    done
+    [[ -z "$low" || -n "$mains" ]] && return 0
+    warn "The battery is at $low% and no charger is plugged in. An update that stops half way can leave"
+    warn "the computer unable to start. Plug in the charger, then run tieguanyin again."
+    if [[ -t 0 && -t 1 ]]; then
+        local answer=""
+        read -r -p "Update anyway? [y/N] " answer || true
+        [[ "$answer" == [yY]* ]] && return 0
+    fi
+    return 1
+}
+
+# A clock that is far behind (a flat battery on the main board, a first start, a dual boot that moved it) makes
+# every package signature look "not valid yet" and every secure download fail, with messages that do not say
+# why. Reference: the last time packages were installed here (pacman's own database folder) - the clock can
+# never really be earlier than that. One day of margin.
+file_time() { stat -c %Y -- "$1" 2>/dev/null || stat -f %m -- "$1" 2>/dev/null; }
+
+clock_ok() {
+    local db="${TIEGUANYIN_PACDB:-/var/lib/pacman/local}" now last sync=""
+    [[ -d "$db" ]] || return 0
+    now="$(date +%s)"
+    last="$(file_time "$db")"
+    [[ "$now" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ ]] || return 0
+    ((now + 86400 >= last)) && return 0
+    warn "The computer's clock says $(date '+%Y-%m-%d %H:%M'), but packages were installed here later than that."
+    warn "With the clock behind, package signatures look \"not valid yet\" and downloads fail."
+    if command -v timedatectl >/dev/null 2>&1; then
+        sync="$(timedatectl show -p NTP --value 2>/dev/null || true)"
+        if [[ "$sync" != yes ]]; then
+            warn "Turn on automatic time: sudo timedatectl set-ntp true   (wait a minute, then run tieguanyin again)."
+        else
+            warn "Automatic time is on but has not caught up yet: wait a minute online, then run tieguanyin again."
+        fi
+    fi
+    warn "If it keeps going back after a restart, the main board's small clock battery may be flat."
+    if [[ -t 0 && -t 1 ]]; then
+        local answer=""
+        read -r -p "Update anyway? [y/N] " answer || true
+        [[ "$answer" == [yY]* ]] && return 0
+    fi
+    return 1
+}
+
+# pacman, kept awake: while it runs, closing the lid, the power button, the sleep key and the idle timer cannot
+# put the computer to sleep or turn it off half way. Plain pacman when the login manager cannot be asked (a
+# chroot, or no systemd), so the update never fails because of this.
+run_pacman() {
+    local inhibit="${TIEGUANYIN_INHIBIT:-systemd-inhibit}"
+    if command -v "$inhibit" >/dev/null 2>&1 && "$inhibit" --list >/dev/null 2>&1; then
+        "$inhibit" --what=sleep:shutdown:idle:handle-lid-switch:handle-power-key:handle-suspend-key:handle-hibernate-key \
+            --who=tieguanyin --why="Updating the system" --mode=block pacman "$@"
+    else
+        pacman "$@"
+    fi
+}
+
+snapper_ready() {
+    command -v snapper >/dev/null 2>&1 && snapper -c "$SNAPPER_CONFIG" get-config >/dev/null 2>&1
+}
+
+PRE_NUMBER=""
+take_post_snapshot() {
+    if [[ -n "$PRE_NUMBER" ]]; then
+        if snapper -c "$SNAPPER_CONFIG" create --type post --pre-number "$PRE_NUMBER" \
+            --cleanup-algorithm number --description "tieguanyin: after update"; then
+            ok "Pu-erh: \"after\" snapshot saved (pair with #$PRE_NUMBER)."
+        else
+            warn "could not save the \"after\" snapshot"
+        fi
+        PRE_NUMBER=""
+    fi
+}
+
+# pacman -Syu; when it stops only because downloads failed (a server that is out of date or gone: "failed
+# retrieving file", "failed to synchronize"), get a fresh download list (yutu-mirrors) and try once more.
+# pacman's error lines (and its questions, which it writes there too) still reach the screen as they come; a
+# copy is kept to read them. Nothing is retried for any other kind of failure.
+download_failed() {
+    grep -qE 'failed retrieving file|failed to retrieve some files|failed to synchronize all databases|returned error: 404' \
+        -- "$1" 2>/dev/null
+}
+
+upgrade_with_retry() {
+    local errlog rc=0 list="${TIEGUANYIN_MIRRORLIST:-/etc/pacman.d/mirrorlist}" before after
+    errlog="$(mktemp "${TMPDIR:-/tmp}/tieguanyin-err.XXXXXX")"
+    { run_pacman -Syu 2>&1 1>&3 3>&- | tee -- "$errlog" >&2 && rc=0 || rc=${PIPESTATUS[0]}; } 3>&1
+    if ((rc != 0)) && download_failed "$errlog" && command -v yutu-mirrors >/dev/null 2>&1; then
+        info "Some downloads failed: getting a fresh download list and trying once more."
+        before="$(cksum <"$list" 2>/dev/null || true)"
+        yutu-mirrors || true
+        after="$(cksum <"$list" 2>/dev/null || true)"
+        if [[ -n "$after" && "$after" != "$before" ]]; then
+            rc=0
+            run_pacman -Syu || rc=$?
+        else
+            warn "the download list did not change (no network, or a list kept by hand), so it was not tried again."
+        fi
+    fi
+    rm -f -- "$errlog"
+    return "$rc"
+}
+
+# What to say when pacman stopped. $1 = its exit code, $2 = the "before" snapshot number (may be empty).
+update_failed() {
+    local rc=$1 pre=${2:-}
+    warn "pacman stopped with code $rc."
+    if ((rc == 130)); then
+        warn "It was stopped by Ctrl+C. Run tieguanyin again to finish the update."
+    fi
+    warn "If it stopped before \"Processing package changes\", nothing was changed and you can just run it again."
+    if command -v yutu-mirrors >/dev/null 2>&1; then
+        warn "Downloads failed? Get a fresh download list with: sudo yutu-mirrors   then run tieguanyin again."
+    fi
+    if [[ -n "$pre" ]]; then
+        warn "If some packages were changed, the Pu-erh \"before\" snapshot #$pre is the way back."
+    fi
+    partial_notice
+    return 0
+}
+
+update_system() {
+    local use_snapshot=$1
+    command -v pacman >/dev/null 2>&1 || die "pacman not found (tieguanyin runs on Yutu)"
+    [[ $EUID -eq 0 ]] || die "updating needs admin rights: run \"sudo tieguanyin\" (or \"tieguanyin --check\" to just look)"
+    wait_for_live_keys
+    lock_free || die "nothing was changed."
+    boot_mounted_ok || die "nothing was changed."
+    boot_space_ok || die "nothing was changed."
+    root_space_ok || die "nothing was changed."
+    battery_ok || die "nothing was changed."
+    clock_ok || die "nothing was changed."
+
+    if [[ $use_snapshot -eq 1 ]]; then
+        if pacman -Q snap-pac >/dev/null 2>&1; then
+            info "Pu-erh: snap-pac is installed and will take the before/after snapshots."
+        elif snapper_ready; then
+            PRE_NUMBER="$(snapper -c "$SNAPPER_CONFIG" create --type pre --print-number \
+                --cleanup-algorithm number --description "tieguanyin: before update")" \
+                || die "could not take the \"before\" snapshot; nothing was changed. Use --no-snapshot to update anyway."
+            ok "Pu-erh: \"before\" snapshot #$PRE_NUMBER saved."
+            trap take_post_snapshot EXIT
+        else
+            warn "snapper is not set up for \"$SNAPPER_CONFIG\"; updating without a snapshot"
+        fi
+    fi
+
+    # Driver notes before pacman asks: checkupdates reads a private copy of the package lists.
+    local updates=""
+    if command -v checkupdates >/dev/null 2>&1; then
+        updates="$(checkupdates 2>/dev/null || true)"
+        driver_notes "$updates"
+    fi
+    news_notes pause
+    local rc=0 since
+    since="$(mktemp "${TMPDIR:-/tmp}/tieguanyin-since.XXXXXX")"
+    if keyring_outdated "$updates"; then
+        info "Updating the software keys first, so the new packages can be checked"
+        run_pacman -Sy --needed archlinux-keyring || rc=$?
+    fi
+    if [[ $rc -eq 0 ]]; then
+        info "Steeping Tieguanyin: pacman -Syu"
+        upgrade_with_retry || rc=$?
+    fi
+    local pre="$PRE_NUMBER"
+    take_post_snapshot
+    trap - EXIT
+    if [[ $rc -eq 0 ]]; then
+        ok "Update finished."
+        boot_files_ok || rc=3
+        dkms_ok || rc=3
+        pacnew_notice "$since"
+        failed_notice
+        restart_notice
+        remind_stores
+    else
+        update_failed "$rc" "$pre"
+        # It may have stopped after some packages were already replaced: the boot files matter most now.
+        boot_files_ok || true
+        pacnew_notice "$since"
+    fi
+    rm -f -- "$since"
+    return "$rc"
+}
+
+# ---------------------------------------------------------------- undo the last update
+# Put back the package versions from before the last update, from pacman's own record (/var/log/pacman.log) and
+# the copies it keeps of every downloaded package (/var/cache/pacman/pkg; paccache keeps the 3 newest of each).
+# Works whatever the disk layout, without snapshots. Only the last transaction that upgraded packages is undone:
+# packages it newly installed stay (other packages may need them); packages it removed come back.
+
+# The last upgrade transaction as lines "ACTION NAME OLD NEW" (NEW is "-" for removed and installed packages).
+last_update_changes() {
+    local log="${TIEGUANYIN_PACLOG:-/var/log/pacman.log}"
+    [[ -r "$log" ]] || return 0
+    awk '
+        /\[ALPM\] transaction started/ { buf = ""; up = 0; open_ = 1; when = substr($1, 2, 16); next }
+        open_ && /\[ALPM\] (upgraded|downgraded|removed|installed) / {
+            line = $0; sub(/^.*\[ALPM\] /, "", line)
+            split(line, w, " "); act = w[1]; name = w[2]
+            ver = line; sub(/^[^(]*\(/, "", ver); sub(/\)[[:space:]]*$/, "", ver)
+            if (index(ver, " -> ")) { old = substr(ver, 1, index(ver, " -> ") - 1); new_ = substr(ver, index(ver, " -> ") + 4) }
+            else { old = ver; new_ = "-" }
+            buf = buf act " " name " " old " " new_ "\n"
+            if (act == "upgraded") up = 1
+            next
+        }
+        /\[ALPM\] transaction (completed|failed|interrupted)/ { if (open_ && up) { last = buf; lastwhen = when } open_ = 0 }
+        END { if (open_ && up) { last = buf; lastwhen = when }
+              if (last != "") printf "when %s - -\n%s", lastwhen, last }
+    ' "$log"
+}
+
+# The cached package file for NAME at VERSION, or nothing.
+cached_package() {
+    local name=$1 ver=$2 cache="${TIEGUANYIN_CACHE:-/var/cache/pacman/pkg}" f
+    for f in "$cache/$name-$ver-x86_64.pkg.tar.zst" "$cache/$name-$ver-any.pkg.tar.zst" \
+             "$cache/$name-$ver-x86_64.pkg.tar.xz" "$cache/$name-$ver-any.pkg.tar.xz"; do
+        [[ -f "$f" ]] && { printf '%s\n' "$f"; return 0; }
+    done
+    return 1
+}
+
+# Prints the plan; sets UNDO_FILES (space-separated cache files, names have no spaces) and returns 1 when the
+# update cannot be undone safely (an old package is no longer in the cache).
+UNDO_FILES=""
+undo_plan() {
+    local changes act name old new f when="" gone="" back="" added="" kept=0
+    UNDO_FILES=""
+    changes="$(last_update_changes)"
+    if [[ -z "$changes" ]]; then
+        warn "no update found in ${TIEGUANYIN_PACLOG:-/var/log/pacman.log}; nothing to undo."
+        return 1
+    fi
+    while read -r act name old new; do
+        case "$act" in
+            when) when="$name" ;;
+            upgraded | downgraded | removed)
+                if f="$(cached_package "$name" "$old")"; then
+                    UNDO_FILES+="$f "
+                    if [[ "$act" == removed ]]; then back+="  $name $old (it was removed; it comes back)"$'\n'
+                    else back+="  $name $new -> $old"$'\n'; fi
+                    kept=$((kept + 1))
+                else
+                    gone+="  $name $old"$'\n'
+                fi
+                ;;
+            installed) added+="$name " ;;
+        esac
+    done <<<"$changes"
+    info "The last update (${when/T/ }) changed these packages; this puts back the earlier versions:"
+    printf '%s' "$back"
+    [[ -n "$added" ]] && info "Packages it added stay installed: $added"
+    if [[ -n "$gone" ]]; then
+        warn "these earlier versions are no longer in ${TIEGUANYIN_CACHE:-/var/cache/pacman/pkg}, so the update cannot be"
+        warn "undone safely (half undone is worse than not at all):"
+        printf '%s' "$gone" >&2
+        warn "The Pu-erh \"before\" snapshot is the way back instead."
+        return 1
+    fi
+    ((kept > 0)) || { warn "nothing to put back."; return 1; }
+    return 0
+}
+
+undo_update() {
+    local use_snapshot=$1 rc=0
+    command -v pacman >/dev/null 2>&1 || die "pacman not found (tieguanyin runs on Yutu)"
+    [[ $EUID -eq 0 ]] || die "undoing an update needs admin rights: run \"sudo tieguanyin --undo\""
+    lock_free || die "nothing was changed."
+    undo_plan || die "nothing was changed."
+    boot_mounted_ok || die "nothing was changed."
+    boot_space_ok || die "nothing was changed."
+    battery_ok || die "nothing was changed."
+    if [[ $use_snapshot -eq 1 ]] && ! pacman -Q snap-pac >/dev/null 2>&1 && snapper_ready; then
+        PRE_NUMBER="$(snapper -c "$SNAPPER_CONFIG" create --type pre --print-number \
+            --cleanup-algorithm number --description "tieguanyin: before undo")" \
+            || die "could not take the \"before\" snapshot; nothing was changed. Use --no-snapshot to go on anyway."
+        trap take_post_snapshot EXIT
+    fi
+    info "pacman asks before it changes anything."
+    # shellcheck disable=SC2086  # UNDO_FILES is a list of cache paths without spaces
+    run_pacman -U $UNDO_FILES || rc=$?
+    take_post_snapshot
+    trap - EXIT
+    if [[ $rc -eq 0 ]]; then
+        ok "The earlier versions are back."
+        boot_files_ok || rc=3
+        dkms_ok || rc=3
+        info "The next \"sudo tieguanyin\" installs the new versions again: wait for a fixed release first."
+        restart_notice
+    else
+        warn "pacman stopped with code $rc; nothing more was changed by tieguanyin."
+        boot_files_ok || true
+    fi
+    return "$rc"
+}
+
+# ---------------------------------------------------------------- after an update was cut off
+# pacman keeps /var/lib/pacman/db.lck while it works. When the power goes or the computer is forced off half way,
+# the file stays and every later update stops with "unable to lock database", and packages that were being
+# replaced can be missing files. (Arch Wiki: Pacman, "Failed to init transaction (unable to lock database)".)
+
+# Is a package tool at work? pacman itself, or a helper running it.
+pacman_running() {
+    command -v pgrep >/dev/null 2>&1 || return 0          # cannot tell: assume it is
+    pgrep -x 'pacman|packagekitd|pamac-daemon' >/dev/null 2>&1
+}
+
+# 0 when pacman's lock is free. A lock left behind with no pacman running is a stale one: say so and point to
+# --repair (or remove it, when $1 = remove).
+lock_free() {
+    local lock="${TIEGUANYIN_DBLOCK:-/var/lib/pacman/db.lck}"
+    [[ -e "$lock" ]] || return 0
+    if pacman_running; then
+        warn "pacman is busy ($lock exists and a package tool is running). Wait for it to finish."
+        return 1
+    fi
+    if [[ "${1:-}" == remove ]]; then
+        rm -f -- "$lock" || { warn "could not remove $lock"; return 1; }
+        ok "Removed the lock that a cut-off update left behind ($lock)."
+        return 0
+    fi
+    warn "$lock is left over from an update that was cut off (no package tool is running)."
+    warn "Run: sudo tieguanyin --repair   (it removes the lock and checks the packages that update touched)"
+    return 1
+}
+
+# Packages from the last update with files missing: "NAME" per line. pacman -Qk counts missing files.
+damaged_packages() {
+    local act name _rest out
+    while read -r act name _rest; do
+        case "$act" in upgraded | downgraded | installed) ;; *) continue ;; esac
+        out="$(LC_ALL=C pacman -Qk "$name" 2>&1)" || true
+        if [[ "$out" == *"0 missing files"* ]]; then continue; fi
+        [[ "$out" == *"missing files"* || "$out" == *"was not found"* ]] && printf '%s\n' "$name"
+    done <<<"$(last_update_changes)"
+}
+
+repair_update() {
+    local rc=0 bad
+    command -v pacman >/dev/null 2>&1 || die "pacman not found (tieguanyin runs on Yutu)"
+    [[ $EUID -eq 0 ]] || die "repairing needs admin rights: run \"sudo tieguanyin --repair\""
+    lock_free remove || die "nothing was changed."
+    info "Checking the packages the last update touched..."
+    bad="$(damaged_packages | sort -u | tr '\n' ' ')"
+    bad="${bad% }"
+    if [[ -z "$bad" ]]; then
+        ok "Every package from the last update is whole."
+    else
+        warn "these packages are missing files (the update stopped while replacing them): $bad"
+        boot_mounted_ok || die "nothing more was changed."
+        battery_ok || die "nothing more was changed."
+        info "Putting them back whole: pacman asks before it changes anything."
+        # shellcheck disable=SC2086  # package names have no spaces
+        run_pacman -S $bad || rc=$?
+        if ((rc != 0)); then
+            warn "pacman stopped with code $rc. Without a connection, \"sudo tieguanyin --undo\" puts back the earlier"
+            warn "versions from the package cache instead."
+        fi
+    fi
+    boot_files_ok || rc=3
+    dkms_ok || rc=3
+    ((rc == 0)) && info "Now finish the update: sudo tieguanyin"
+    return "$rc"
+}
+
+# The other game stores (tea/bin/yutu-stores) are per-user Flathub apps, so pacman does not update them.
+# Only a reminder: they belong to the user, and this runs as root, so nothing is run for them here.
+remind_stores() {
+    command -v yutu-stores >/dev/null 2>&1 || return 0
+    local user="${SUDO_USER:-}" home
+    [[ -n "$user" && "$user" != root ]] || return 0
+    home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6)" || return 0
+    [[ -n "$home" && -d "$home/.local/share/flatpak/app" ]] || return 0
+    [[ -n "$(find "$home/.local/share/flatpak/app" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || return 0
+    info "Game stores and other apps from the app source are updated separately: run \"yutu-stores update\" (without sudo)."
+    info "After a graphics driver update this also fetches the matching driver part for them."
+}
+
+main() {
+    local mode="update" use_snapshot=1 a
+    for a in "$@"; do
+        case "$a" in
+            -h|--help)       usage; return 0 ;;
+            -c|--check)      mode="check" ;;
+            --check-boot)    mode="check-boot" ;;
+            --no-snapshot)   use_snapshot=0 ;;
+            --undo)          mode="undo" ;;
+            --repair)        mode="repair" ;;
+            *) warn "unknown option: $a"; usage >&2; return 2 ;;
+        esac
+    done
+    case "$mode" in
+        check) show_updates ;;
+        check-boot) if boot_mounted_ok && boot_files_ok && dkms_ok; then ok "The boot files look right."; else return 1; fi ;;
+        undo) undo_update "$use_snapshot" ;;
+        repair) repair_update ;;
+        *) update_system "$use_snapshot" ;;
+    esac
+}
+
+main "$@"

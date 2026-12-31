@@ -1,0 +1,11 @@
+# Yutu OS - once a week, refresh the package download list (tea/bin/yutu-mirrors).
+[Unit]
+Description=Weekly fresh package download list
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,31 @@
+{
+  "name": "Yutu porcelain moon",
+  "version": 1,
+  "colors": {
+    "porcelain_cobalt":     "#1F4E8C",
+    "porcelain_blue_light": "#6E9BD1",
+    "porcelain_white":      "#F4F1EA",
+    "night_ink":            "#0E1420",
+    "moon_silver":          "#C9CED6",
+    "jade":                 "#5FA37E",
+    "jade_deep":            "#2F6B4F",
+    "tea_amber":            "#A8652A",
+    "copper":               "#B87333",
+    "lantern_red":          "#B23A33"
+  },
+  "roles": {
+    "background":       "night_ink",
+    "surface":          "porcelain_cobalt",
+    "surface_light":    "porcelain_white",
+    "text":             "porcelain_white",
+    "text_on_light":    "night_ink",
+    "text_muted":       "moon_silver",
+    "accent":           "porcelain_blue_light",
+    "accent_secondary": "jade",
+    "success":          "jade",
+    "warn":             "tea_amber",
+    "error":            "lantern_red",
+    "highlight":        "copper"
+  },
+  "notes": "Lantern red is an accent only (seals, errors, one small detail per screen). Never use it for large areas."
+}

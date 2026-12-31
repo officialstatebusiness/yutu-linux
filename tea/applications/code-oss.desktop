@@ -1,0 +1,37 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Same program, a plain name: the package's entry shows the package name in the app grid.
+# Command, window class, file type and the extra action are the package's own (build of 21 Dec 2026).
+# The app grid searches these texts too, and Enter opens the first match. So the name has no "Editor" in it (it
+# would come before Text Editor), and no text here speaks of notes or plain text: those words belong to Text Editor.
+# TryExec: if the editor is removed, this entry leaves the menu with it instead of staying as a dead button.
+Type=Application
+Name=Code
+GenericName=Programming tool
+Comment=Write programs and scripts
+TryExec=code-oss
+Exec=code-oss %F
+Icon=code-oss
+Terminal=false
+StartupNotify=false
+StartupWMClass=code-oss
+Categories=TextEditor;Development;IDE;
+MimeType=application/x-code-oss-workspace;
+Keywords=code;editor;programming;program;script;developer;project;
+Actions=new-empty-window;
+
+[Desktop Action new-empty-window]
+Name=New Empty Window
+Name[cs]=Nové prázdné okno
+Name[de]=Neues leeres Fenster
+Name[es]=Nueva ventana vacía
+Name[fr]=Nouvelle fenêtre vide
+Name[it]=Nuova finestra vuota
+Name[ja]=新しい空のウィンドウ
+Name[ko]=새 빈 창
+Name[ru]=Новое пустое окно
+Name[zh_CN]=新建空窗口
+Name[zh_TW]=開新空視窗
+Exec=code-oss --new-window %F
+Icon=code-oss

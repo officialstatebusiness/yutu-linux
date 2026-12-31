@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# yutu-boottime - add this start-up's time to /var/log/yutu-boottime.log (one line per start, last 200 kept),
+# so a start-up that got slower after an update shows at once. Run by yutu-boottime.timer 2 minutes after
+# boot; "yutu-boottime --show" prints the history. Reads only; the log is its only file.
+set -u
+LOG=${YUTU_BOOTTIME_LOG:-/var/log/yutu-boottime.log}
+KEEP=200
+case "${1:-}" in
+    "") ;;
+    --show)
+        if [[ -r "$LOG" ]]; then cat "$LOG"; else echo "no start-up history yet ($LOG)"; fi
+        exit 0 ;;
+    -h|--help)
+        echo "yutu-boottime - keep a history of start-up times."
+        echo
+        echo "  yutu-boottime --show   print the history ($LOG, last $KEEP starts)"
+        echo "  yutu-boottime          add this start-up's time (run by yutu-boottime.timer after boot)"
+        exit 0 ;;
+    *)
+        echo "yutu-boottime: unknown option: $1 (see: yutu-boottime --help)" >&2
+        exit 2 ;;
+esac
+line=""
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # "Startup finished in ..." appears only once the start-up is over ("Bootup is not yet finished" before).
+    line=$(systemd-analyze 2>/dev/null | grep -m1 '^Startup finished' || true)
+    [[ -n "$line" ]] && break
+    sleep "${YUTU_BOOTTIME_WAIT:-30}"
+done
+[[ -n "$line" ]] || line="Startup not finished after 5 minutes"
+mkdir -p "$(dirname "$LOG")"
+printf '%s kernel %s: %s\n' "$(date '+%F %H:%M')" "$(uname -r)" "${line#Startup finished in }" >> "$LOG"
+if [[ $(wc -l < "$LOG") -gt $KEEP ]]; then
+    tail -n "$KEEP" "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+fi

@@ -1,0 +1,374 @@
+# Yutu boot splash - part of Da Hong Pao (the boot + init layer).
+# Plymouth "script" theme. Original artwork, GPL-3.0-or-later, CarbonViber.
+# Images sit next to this file in /usr/share/plymouth/themes/yutu
+# (made by branding/tools/make_plymouth_assets.py).
+#
+# What it shows: the jade rabbit mark in the middle of a night-ink screen,
+# a small moon under it that waxes from crescent to full as boot progresses,
+# Askaroo in the bottom-right corner (optional), and a password box
+# with jade beads for encrypted disks.
+
+#----------------------------------------- Settings --------------------------------
+
+show_askaroo = 1;     # 1 = show Askaroo in the corner, 0 = hide him
+moon_frames = 16;     # moon-0.png (thin crescent) .. moon-15.png (full moon)
+
+#----------------------------------------- Screen ----------------------------------
+
+# night ink #0E1420 fading to a slightly deeper ink at the bottom
+Window.SetBackgroundTopColor(0.055, 0.078, 0.125);
+Window.SetBackgroundBottomColor(0.031, 0.047, 0.082);
+
+screen.x = Window.GetX();
+screen.y = Window.GetY();
+screen.w = Window.GetWidth();
+screen.h = Window.GetHeight();
+
+# Shrink the art on small or low-resolution screens.
+scale = 1;
+if (screen.h < 900)
+  scale = screen.h / 900;
+
+#----------------------------------------- Rabbit mark -----------------------------
+
+logo.image = Image("yutu-mark.png");
+logo.size = Math.Int(logo.image.GetWidth() * scale);
+if (logo.size != logo.image.GetWidth())
+  logo.image = logo.image.Scale(logo.size, logo.size);
+logo.sprite = Sprite(logo.image);
+logo.x = screen.x + screen.w / 2 - logo.size / 2;
+logo.y = screen.y + screen.h * 0.42 - logo.size / 2;
+logo.sprite.SetPosition(logo.x, logo.y, 10);
+
+#----------------------------------------- Progress moon ---------------------------
+
+for (i = 0; i < moon_frames; i++)
+  {
+    moon.image[i] = Image("moon-" + i + ".png");
+    moon.size = Math.Int(moon.image[i].GetWidth() * scale);
+    if (moon.size != moon.image[i].GetWidth())
+      moon.image[i] = moon.image[i].Scale(moon.size, moon.size);
+  }
+
+moon.shown = 0;       # frame on screen now
+moon.target = 0;      # frame boot progress has reached
+mode = Plymouth.GetMode();
+if (mode == "shutdown" || mode == "reboot")
+  {
+    # going down: show the full moon and leave it there
+    moon.shown = moon_frames - 1;
+    moon.target = moon.shown;
+  }
+
+moon.sprite = Sprite(moon.image[moon.shown]);
+moon.x = screen.x + screen.w / 2 - moon.size / 2;
+moon.y = logo.y + logo.size + 40 * scale;
+moon.sprite.SetPosition(moon.x, moon.y, 10);
+
+fun progress_callback (duration, progress)
+  {
+    frame = Math.Int(progress * (moon_frames - 1) + 0.5);
+    frame = Math.Clamp(frame, 0, moon_frames - 1);
+    if (frame > moon.target)
+      moon.target = frame;      # the moon only waxes, never wanes, during boot
+  }
+
+Plymouth.SetBootProgressFunction(progress_callback);
+
+#----------------------------------------- Askaroo ---------------------------------
+
+# askaroo.png: a 112 px transparent still of Askaroo from his own 3D stage.
+if (show_askaroo)
+  {
+    askaroo.image = Image("askaroo.png");
+    askaroo.size = Math.Int(askaroo.image.GetWidth() * scale);
+    if (askaroo.size != askaroo.image.GetWidth())
+      askaroo.image = askaroo.image.Scale(askaroo.size, askaroo.size);
+    askaroo.sprite = Sprite(askaroo.image);
+    askaroo.sprite.SetPosition(screen.x + screen.w - askaroo.size - 32 * scale,
+                               screen.y + screen.h - askaroo.size - 24 * scale, 5);
+    askaroo.sprite.SetOpacity(0.9);
+  }
+
+#----------------------------------------- Password and question box --------------
+
+status = "normal";
+
+# For the "wrong password" line: the last password question, how many characters stood in
+# the field, and whether it was sent off with Enter. The splash is never told "that was
+# wrong"; the same question coming back after an answer is how it shows.
+asked.prompt = "";
+asked.typed = 0;
+asked.answered = 0;
+asked.again = 0;
+
+# 1 when "part" stands somewhere in "text"
+fun text_has (text, part)
+  {
+    local.whole = String(text);
+    local.piece = String(part);
+    local.start = 0;
+    local.at = 0;
+    while (whole.CharAt(start))
+      {
+        at = 0;
+        while (piece.CharAt(at) && whole.CharAt(start + at) == piece.CharAt(at))
+          at++;
+        if (!piece.CharAt(at))
+          return 1;
+        start++;
+      }
+    return 0;
+  }
+
+# The system asks for a disk with its model and volume name in the question, which can be
+# wider than the box. Say what to type in plain words instead. "again" = the last answer was
+# not right. Any other question is shown as it was asked: calling it a disk password, or
+# saying "wrong" when it may be a new question, would not be true.
+fun password_words (prompt_text, again)
+  {
+    if (text_has(prompt_text, " PIN") && !text_has(prompt_text, "passphrase"))
+      {
+        if (again)
+          return "Wrong PIN. Try again.";
+        return "PIN";
+      }
+    if (text_has(prompt_text, "disk") || text_has(prompt_text, "volume") || text_has(prompt_text, "/dev/"))
+      {
+        if (text_has(prompt_text, "verification"))
+          return "Type the disk password again";
+        if (text_has(prompt_text, "recovery key"))
+          {
+            if (again)
+              return "That was not right. Try again.";
+            return "Disk password or recovery key";
+          }
+        if (again)
+          return "Wrong password. Try again.";
+        return "Disk password";
+      }
+    return prompt_text;
+  }
+
+fun dialog_setup ()
+  {
+    local.box;
+    local.lock;
+    local.entry;
+    local.prompt;
+    local.caps;
+    local.layout;
+
+    box.image = Image("box.png");
+    lock.image = Image("lock.png");
+    entry.image = Image("entry.png");
+
+    box.x = screen.x + screen.w / 2 - box.image.GetWidth() / 2;
+    box.y = logo.y + logo.size + 28 * scale;      # just under the rabbit, where the moon was
+    box.z = 10000;
+    box.sprite = Sprite(box.image);
+    box.sprite.SetPosition(box.x, box.y, box.z);
+
+    # lock + entry field share one row, centred in the lower part of the box
+    row.w = lock.image.GetWidth() + 12 + entry.image.GetWidth();
+    row.mid = box.y + box.image.GetHeight() * 0.64;
+
+    lock.x = box.x + box.image.GetWidth() / 2 - row.w / 2;
+    lock.y = row.mid - lock.image.GetHeight() / 2;
+    lock.sprite = Sprite(lock.image);
+    lock.sprite.SetPosition(lock.x, lock.y, box.z + 1);
+
+    entry.x = lock.x + lock.image.GetWidth() + 12;
+    entry.y = row.mid - entry.image.GetHeight() / 2;
+    entry.z = box.z + 1;
+    entry.sprite = Sprite(entry.image);
+    entry.sprite.SetPosition(entry.x, entry.y, entry.z);
+
+    prompt.sprite = Sprite();
+    prompt.y = box.y + 20;
+    prompt.sprite.SetPosition(box.x, prompt.y, box.z + 1);
+
+    # Caps Lock warning and keyboard layout go just under the box
+    caps.image = Image.Text("Caps Lock is on", 0.659, 0.396, 0.165);    # tea amber
+    caps.sprite = Sprite(caps.image);
+    caps.sprite.SetPosition(box.x + box.image.GetWidth() / 2 - caps.image.GetWidth() / 2,
+                            box.y + box.image.GetHeight() + 10, box.z + 1);
+    caps.sprite.SetOpacity(0);
+    layout.sprite = Sprite();
+    layout.y = box.y + box.image.GetHeight() + 34;
+
+    global.dialog.box = box;
+    global.dialog.lock = lock;
+    global.dialog.entry = entry;
+    global.dialog.prompt = prompt;
+    global.dialog.caps = caps;
+    global.dialog.layout = layout;
+    global.dialog.answer = Sprite();
+    global.dialog.answer.SetPosition(entry.x + 12, entry.y + 10, entry.z + 1);
+
+    # one jade bead per typed character, as many as fit in the field
+    global.dialog.bullet_image = Image("bullet.png");
+    global.dialog.max_bullets = Math.Int((entry.image.GetWidth() - 16) / dialog.bullet_image.GetWidth());
+    for (index = 0; index < dialog.max_bullets; index++)
+      {
+        dialog.bullet[index].sprite = Sprite(dialog.bullet_image);
+        dialog.bullet[index].sprite.SetPosition(entry.x + 8 + index * dialog.bullet_image.GetWidth(),
+                                                entry.y + entry.image.GetHeight() / 2 - dialog.bullet_image.GetHeight() / 2,
+                                                entry.z + 1);
+        dialog.bullet[index].sprite.SetOpacity(0);
+      }
+  }
+
+fun dialog_opacity (opacity)
+  {
+    dialog.box.sprite.SetOpacity(opacity);
+    dialog.lock.sprite.SetOpacity(opacity);
+    dialog.entry.sprite.SetOpacity(opacity);
+    dialog.prompt.sprite.SetOpacity(opacity);
+    dialog.layout.sprite.SetOpacity(opacity);
+    dialog.answer.SetOpacity(opacity);
+    if (opacity == 0)
+      {
+        dialog.caps.sprite.SetOpacity(0);
+        for (index = 0; index < dialog.max_bullets; index++)
+          dialog.bullet[index].sprite.SetOpacity(0);
+      }
+  }
+
+fun dialog_show (prompt_text)
+  {
+    if (!global.dialog)
+      dialog_setup();
+    else
+      dialog_opacity(1);
+    moon.sprite.SetOpacity(0);      # the box sits where the moon was
+
+    if (!prompt_text)
+      prompt_text = "Password";
+    # porcelain white text, centred in the top of the box; a wider question is made smaller
+    # until it fits between the box's sides
+    dialog.prompt.image = Image.Text(prompt_text, 0.957, 0.945, 0.918);
+    local.room = dialog.box.image.GetWidth() - 40;
+    local.wide = dialog.prompt.image.GetWidth();
+    if (wide > room)
+      dialog.prompt.image = dialog.prompt.image.Scale(room, Math.Int(dialog.prompt.image.GetHeight() * room / wide));
+    dialog.prompt.sprite.SetImage(dialog.prompt.image);
+    dialog.prompt.sprite.SetX(dialog.box.x + dialog.box.image.GetWidth() / 2 - dialog.prompt.image.GetWidth() / 2);
+  }
+
+fun dialog_update_keys ()
+  {
+    # tea-amber warning while Caps Lock is on
+    if (Plymouth.GetCapslockState())
+      dialog.caps.sprite.SetOpacity(1);
+    else
+      dialog.caps.sprite.SetOpacity(0);
+
+    layout_name = Plymouth.GetKeyboardLayout();
+    if (layout_name && layout_name != dialog.layout.text)
+      {
+        dialog.layout.text = layout_name;
+        dialog.layout.image = Image.Text(layout_name, 0.788, 0.808, 0.839);
+        dialog.layout.sprite.SetImage(dialog.layout.image);
+        dialog.layout.sprite.SetPosition(dialog.box.x + dialog.box.image.GetWidth() / 2 - dialog.layout.image.GetWidth() / 2,
+                                         dialog.layout.y, dialog.box.z + 1);
+      }
+  }
+
+fun display_normal_callback ()
+  {
+    if (global.status == "password" && asked.typed > 0)
+      asked.answered = 1;
+    global.status = "normal";
+    if (global.dialog)
+      dialog_opacity(0);
+    moon.sprite.SetOpacity(1);
+  }
+
+fun display_password_callback (prompt, bullets)
+  {
+    # Called for every key as well, so look for "wrong" only when the question opens.
+    if (global.status != "password" || prompt != asked.prompt)
+      {
+        asked.again = asked.answered && prompt == asked.prompt;
+        asked.prompt = prompt;
+        asked.answered = 0;
+      }
+    asked.typed = bullets;
+    global.status = "password";
+    dialog_show(password_words(prompt, asked.again));
+    dialog.answer.SetOpacity(0);
+    for (index = 0; index < dialog.max_bullets; index++)
+      {
+        if (index < bullets)
+          dialog.bullet[index].sprite.SetOpacity(1);
+        else
+          dialog.bullet[index].sprite.SetOpacity(0);
+      }
+  }
+
+fun display_question_callback (prompt, entry)
+  {
+    global.status = "question";
+    dialog_show(prompt);
+    for (index = 0; index < dialog.max_bullets; index++)
+      dialog.bullet[index].sprite.SetOpacity(0);
+    dialog.answer.SetImage(Image.Text(entry, 0.957, 0.945, 0.918));
+    dialog.answer.SetOpacity(1);
+  }
+
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+Plymouth.SetDisplayQuestionFunction(display_question_callback);
+
+#----------------------------------------- Animation tick --------------------------
+
+tick = 0;
+
+fun refresh_callback ()
+  {
+    tick++;
+    # step the moon one phase at a time towards where boot has got to
+    if (moon.shown < moon.target && tick % 3 == 0)
+      {
+        moon.shown++;
+        moon.sprite.SetImage(moon.image[moon.shown]);
+      }
+    if (status == "password" || status == "question")
+      dialog_update_keys();
+  }
+
+Plymouth.SetRefreshFunction(refresh_callback);
+
+#----------------------------------------- Messages --------------------------------
+
+message.sprite = Sprite();
+message.sprite.SetZ(10000);
+
+fun display_message_callback (text)
+  {
+    message.image = Image.Text(text, 0.788, 0.808, 0.839);    # moon silver
+    message.sprite.SetImage(message.image);
+    message.sprite.SetX(screen.x + screen.w / 2 - message.image.GetWidth() / 2);
+    message.sprite.SetY(screen.y + screen.h - message.image.GetHeight() - 40 * scale);
+    message.sprite.SetOpacity(1);
+  }
+
+fun hide_message_callback (text)
+  {
+    message.sprite.SetOpacity(0);
+  }
+
+Plymouth.SetDisplayMessageFunction(display_message_callback);
+Plymouth.SetHideMessageFunction(hide_message_callback);
+
+#----------------------------------------- Quit ------------------------------------
+
+fun quit_callback ()
+  {
+    logo.sprite.SetOpacity(1);
+    moon.sprite.SetImage(moon.image[moon_frames - 1]);
+    moon.sprite.SetOpacity(1);
+  }
+
+Plymouth.SetQuitFunction(quit_callback);

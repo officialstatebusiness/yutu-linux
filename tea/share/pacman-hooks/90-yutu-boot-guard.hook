@@ -1,0 +1,16 @@
+# Yutu: stop a kernel update before it starts when the boot partition is not mounted
+# (see /usr/local/bin/yutu-boot-guard). Same trigger as the start-up image builder's own hook.
+# yutu-install puts this in the installed system's /etc/pacman.d/hooks only. Not on the live USB: there
+# pacman also reads /etc/pacman.d/hooks while it fills the new disk, and runs the hook inside that still
+# empty disk, where the guard does not exist yet, which would cancel the install.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+
+[Action]
+Description = Checking that the boot partition is mounted...
+When = PreTransaction
+Exec = /usr/local/bin/yutu-boot-guard
+AbortOnFail

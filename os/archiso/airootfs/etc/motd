@@ -1,0 +1,13 @@
+
+  Yutu (Jade Rabbit) live/install medium
+  Built on Arch Linux. Not affiliated with or endorsed by Arch Linux.
+  An independent hobby project, not connected with CNSA or the
+  China Lunar Exploration Program.
+
+  Install Yutu:        sudo yutu-install
+  Wi-Fi / network:     nmtui   (Lapsang Souchong, the network service)
+  Base system guide:   Installation_guide
+
+  Wired networks using DHCP connect by themselves.
+  Graphics card drivers: see /usr/local/share/yutu/graphics-driver.md
+

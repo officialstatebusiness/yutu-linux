@@ -1,0 +1,1293 @@
+#!/usr/bin/env python3
+"""gongfu: look at the machine Yutu is running on and tune it carefully.
+
+Gongfu cha is the slow, careful way of brewing tea. This tool works the same way:
+
+  * Dry run is the default. Nothing changes unless --apply is given (or --boot
+    with mode = apply in /etc/yutu/gongfu.conf).
+  * Unknown hardware (not x86-64, unknown CPU vendor, or a virtual machine) is
+    always dry run, even when apply was asked for.
+  * Writes only to an allow-list of runtime sysfs/procfs files and a fixed set
+    of files under /etc. Never touches firmware, EFI variables, EFI binaries,
+    flash, or anything under /sys/firmware.
+  * Kernel parameters are never changed by default. Only with amd_gtt = apply
+    in the config AND an interactive 'sudo gongfu --apply' (never at boot,
+    never on a portable drive), and only in systemd-boot entry files
+    (loader/entries/*.conf) or /etc/kernel/cmdline.
+  * Every change is recorded in /var/lib/yutu/gongfu-state.json and can be
+    undone with --revert --apply.
+
+Exit codes: 0 ok, 1 error, 2 bad usage.
+"""
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+VERSION = "0.3.0"
+PROG = "gongfu"
+MANAGED_HEADER = "# Managed by gongfu (Yutu). Undo with: sudo gongfu --revert --apply"
+GIB = 1024 ** 3
+MIB = 1024 ** 2
+MAX_MAP_COUNT = 1048576          # Arch's default since April 2024
+# NVIDIA driver README (OpenGL environment variables): the default shader disk cache is small and the
+# driver trims it; a larger, uncleaned cache keeps compiled shaders between game starts. The stutter
+# benefit is unproven, so it is a setting (nvidia_shader_cache = off removes it). Set for every
+# session (environment.d), not per game: a per-run size different from the global one can make the
+# driver wipe the cache.
+SHADER_CACHE_ENV = ("__GL_SHADER_DISK_CACHE_SIZE=10737418240\n"
+                    "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1\n")
+
+X3D_DRIVER_DIR = "/sys/bus/platform/drivers/amd_x3d_vcache"
+
+# Runtime files we may write (prefix match, after --root is stripped).
+RUNTIME_ALLOW = (
+    "/sys/devices/system/cpu/",
+    "/sys/kernel/mm/transparent_hugepage/",
+    "/sys/block/",
+    "/proc/sys/vm/",
+    "/proc/sys/kernel/split_lock_mitigate",
+    X3D_DRIVER_DIR + "/",
+)
+# Persistent files we may write. Exact paths only.
+FILE_ALLOW = (
+    "/etc/systemd/zram-generator.conf",
+    "/etc/sysctl.d/90-yutu-gongfu.conf",
+    "/etc/udev/rules.d/60-yutu-gongfu-iosched.rules",
+    "/etc/modprobe.d/yutu-gongfu-nvidia.conf",
+    "/etc/modules-load.d/yutu-gongfu-sensors.conf",
+    "/etc/udev/rules.d/80-yutu-gongfu-nvidia-pm.rules",
+    "/etc/environment.d/60-yutu-gongfu-shadercache.conf",
+    "/etc/NetworkManager/conf.d/30-yutu-gongfu-wifi.conf",
+)
+# Boot configuration we may edit, and only for amd_gtt = apply.
+BOOTCFG_ENTRY_DIRS = ("/boot/loader/entries", "/efi/loader/entries",
+                      "/boot/efi/loader/entries")
+BOOTCFG_CMDLINE = "/etc/kernel/cmdline"
+# Never write anything containing these, whatever the allow-lists say.
+DENY_PARTS = ("/sys/firmware", "efivars", "efivarfs", "/dev/", "mtd", "spi",
+              "flash", "/sys/bus/pci/devices", "/EFI/", ".efi", ".EFI")
+
+STATE_DIR = "/var/lib/yutu"
+STATE_FILE = STATE_DIR + "/gongfu-state.json"
+PROFILE_FILE = STATE_DIR + "/hwprofile.json"
+BACKUP_DIR = STATE_DIR + "/gongfu-backup"
+CONFIG_FILE = "/etc/yutu/gongfu.conf"
+TEST_DIR = "/yutu-test"          # only read when --root is used (tests)
+
+ZRAM_GENERATOR = "/usr/lib/systemd/system-generators/zram-generator"
+PROART_BOARD = "ProArt X870E-CREATOR WIFI"
+
+# power-profiles-daemon profile -> Yutu moon phase.
+PHASES = {"power-saver": "Crescent", "balanced": "Half Moon", "performance": "Gibbous"}
+PHASE_ALIASES = {
+    "gibbous": "performance", "performance": "performance",
+    "half-moon": "balanced", "halfmoon": "balanced", "half": "balanced",
+    "balanced": "balanced",
+    "crescent": "power-saver", "power-saver": "power-saver",
+    "off": "off",
+}
+
+DEFAULT_CONFIG = {
+    "mode": "dry-run",           # dry-run | apply   (used by --boot)
+    "cpu_profile": "gibbous",    # gibbous | half-moon | crescent | off
+    "zram": "on",
+    "sysctl": "on",
+    "split_lock": "off",         # RISKY, opt-in: kernel.split_lock_mitigate = 0 (see tune_memory)
+    "thp": "on",                 # on (= madvise) | madvise | always | off
+    "io_scheduler": "on",
+    "nvme_scheduler": "none",    # none | kyber   (kyber only if big downloads stutter games)
+    "sensors": "on",             # load nct6775 on the ProArt X870E-Creator
+    "nvidia_rebar": "off",       # off | on   (only after testing, see docs)
+    "nvidia_runtime_pm": "auto", # auto | off  (hybrid laptops: let the NVIDIA GPU sleep when idle)
+    "x3d_mode": "off",           # off | cache | frequency   (dual-CCD X3D only)
+    "nvidia_shader_cache": "auto",  # auto | off   (bigger shader disk cache, NVIDIA driver only)
+    "amd_gtt": "recommend",      # off | recommend | apply
+    "wifi_power_save": "auto",   # auto | off | system   (auto: off on computers without a battery)
+    "writeback": "on",           # on | off   (cap unwritten file data at 256 MB; see tune_memory)
+}
+
+
+def phase(profile):
+    """'performance' -> 'Gibbous (performance)'."""
+    name = PHASES.get(profile)
+    return "%s (%s)" % (name, profile) if name else (profile or "unknown")
+
+
+class Tuner:
+    def __init__(self, root, apply_changes, verbose, interactive=True):
+        self.root = root.rstrip("/") if root else ""
+        self.apply_changes = apply_changes
+        self.verbose = verbose
+        self.interactive = interactive   # False when run by gongfu.service (--boot)
+        self.changes = []      # records of changes actually made
+        self.plan = []         # human readable lines
+        self.warnings = []
+        self.notes = []
+
+    # ---------------- path helpers ----------------
+    def p(self, path):
+        return self.root + path
+
+    def read(self, path, default=None):
+        try:
+            with open(self.p(path), "r", encoding="utf-8", errors="replace") as f:
+                return f.read().strip()
+        except OSError:
+            return default
+
+    def read_raw(self, path):
+        try:
+            with open(self.p(path), "r", encoding="utf-8", errors="replace") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def exists(self, path):
+        return os.path.exists(self.p(path))
+
+    def glob_dir(self, path):
+        try:
+            return sorted(os.listdir(self.p(path)))
+        except OSError:
+            return []
+
+    @staticmethod
+    def _denied(path):
+        return ".." in path.split("/") or any(part in path for part in DENY_PARTS)
+
+    def _check_runtime(self, path):
+        if self._denied(path) or not path.startswith(RUNTIME_ALLOW):
+            raise PermissionError("gongfu refuses to write " + path)
+
+    def _check_file(self, path):
+        if self._denied(path) or path not in FILE_ALLOW:
+            raise PermissionError("gongfu refuses to write " + path)
+
+    def _check_bootcfg(self, path):
+        ok = path == BOOTCFG_CMDLINE or (
+            os.path.dirname(path) in BOOTCFG_ENTRY_DIRS and path.endswith(".conf"))
+        if self._denied(path) or not ok:
+            raise PermissionError("gongfu refuses to write " + path)
+
+    # ---------------- change primitives ----------------
+    def set_runtime(self, path, value, why):
+        """Write a sysfs/procfs value now. Lost at reboot by nature."""
+        self._check_runtime(path)
+        old = self.read(path)
+        if old is None:
+            return
+        current = selected_option(old)
+        if current == value or old == value:
+            self.log("ok      %s = %s (%s)" % (path, value, why))
+            return
+        self.plan.append("set     %s: %s -> %s  (%s)" % (path, current, value, why))
+        if not self.apply_changes:
+            return
+        try:
+            with open(self.p(path), "w", encoding="utf-8") as f:
+                f.write(value)
+        except OSError as e:
+            self.warnings.append("could not write %s: %s" % (path, e))
+            return
+        self.changes.append({"kind": "runtime", "path": path, "old": current,
+                             "new": value})
+
+    def _backup_once(self, path):
+        backup = BACKUP_DIR + path
+        os.makedirs(os.path.dirname(self.p(backup)), exist_ok=True)
+        if not os.path.exists(self.p(backup)):
+            shutil.copy2(self.p(path), self.p(backup))
+        return backup
+
+    def write_file(self, path, content, why):
+        """Write a managed file under /etc, keeping a backup of any original."""
+        self._check_file(path)
+        content = MANAGED_HEADER + "\n" + content.rstrip("\n") + "\n"
+        old = self.read(path)
+        if old is not None and old.strip() == content.strip():
+            self.log("ok      %s is up to date (%s)" % (path, why))
+            return
+        self.plan.append("write   %s  (%s)" % (path, why))
+        if self.verbose or not self.apply_changes:
+            for line in content.splitlines():
+                self.plan.append("          | " + line)
+        if not self.apply_changes:
+            return
+        backup = None
+        if old is not None and not old.startswith(MANAGED_HEADER):
+            backup = self._backup_once(path)
+        os.makedirs(os.path.dirname(self.p(path)), exist_ok=True)
+        tmp = self.p(path) + ".gongfu-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, self.p(path))
+        self.changes.append({"kind": "file", "path": path, "backup": backup})
+
+    def edit_bootcfg(self, path, add, remove, why):
+        """Add/remove kernel parameters in one boot config file."""
+        self._check_bootcfg(path)
+        text = self.read_raw(path)
+        if text is None:
+            return
+        new = edit_kernel_args(text, add, remove, path == BOOTCFG_CMDLINE)
+        if new == text:
+            self.log("ok      %s already has %s" % (path, " ".join(add)))
+            return
+        self.plan.append("edit    %s: add %s%s  (%s)" % (
+            path, " ".join(add) or "-",
+            ("; remove " + " ".join(remove)) if remove else "", why))
+        if not self.apply_changes:
+            return
+        backup = self._backup_once(path)
+        tmp = self.p(path) + ".gongfu-tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(tmp, self.p(path))
+        self.changes.append({"kind": "bootcfg", "path": path, "args": list(add),
+                             "backup": backup})
+
+    def log(self, line):
+        if self.verbose:
+            self.plan.append(line)
+
+
+def selected_option(text):
+    """sysfs choice files look like 'always [madvise] never'. Return the
+    bracketed choice, or the text itself when there are no brackets."""
+    m = re.search(r"\[([^\]]+)\]", text or "")
+    return m.group(1) if m else (text or "")
+
+
+def options_of(text):
+    return [o.strip("[]") for o in (text or "").split()]
+
+
+def edit_kernel_args(text, add, remove, plain_cmdline):
+    """Return text with kernel args in 'remove' taken out and 'add' appended.
+    plain_cmdline: the whole file is one command line (/etc/kernel/cmdline).
+    Otherwise it is a systemd-boot entry and only 'options' lines are touched;
+    an entry without an options line is left alone."""
+    lines = text.split("\n")
+    if plain_cmdline:
+        idx = [i for i, ln in enumerate(lines)
+               if ln.strip() and not ln.lstrip().startswith("#")]
+        head = ""
+    else:
+        idx = [i for i, ln in enumerate(lines) if re.match(r"^\s*options(\s|$)", ln)]
+        head = "options"
+    if not idx:
+        if plain_cmdline and add:
+            return " ".join(add) + "\n" + text.lstrip("\n")
+        return text
+    present = set()
+    for i in idx:
+        kept = [a for a in lines[i].split()[1 if head else 0:] if a not in remove]
+        present.update(kept)
+        lines[i] = " ".join(([head] if head else []) + kept)
+    missing = [a for a in add if a not in present]
+    if missing:
+        i = idx[-1]
+        lines[i] = " ".join([lines[i]] + missing) if lines[i] else " ".join(missing)
+    return "\n".join(lines)
+
+
+def args_of(text, plain_cmdline):
+    out = []
+    for ln in (text or "").splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        if plain_cmdline:
+            out += s.split()
+        elif re.match(r"^options(\s|$)", s):
+            out += s.split()[1:]
+    return out
+
+
+# ---------------- detection ----------------
+def detect(t):
+    hw = {"gongfu_version": VERSION, "time": int(time.time())}
+    cpuinfo = t.read("/proc/cpuinfo", "") or ""
+    vendor = re.search(r"^vendor_id\s*:\s*(\S+)", cpuinfo, re.M)
+    model = re.search(r"^model name\s*:\s*(.+)$", cpuinfo, re.M)
+    hw["arch"] = os.uname().machine if not t.root else t.read(TEST_DIR + "/arch", "x86_64")
+    hw["cpu_vendor"] = vendor.group(1) if vendor else "unknown"
+    hw["cpu_model"] = model.group(1).strip() if model else "unknown"
+    hw["cpu_threads"] = len(re.findall(r"^processor\s*:", cpuinfo, re.M))
+    hw["cpufreq_driver"] = t.read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver", "none")
+    hw["amd_pstate_status"] = t.read("/sys/devices/system/cpu/amd_pstate/status", "absent")
+    hw["amd_pstate_prefcore"] = t.read("/sys/devices/system/cpu/amd_pstate/prefcore", "absent")
+    hw["x3d"] = detect_x3d(t)
+
+    meminfo = t.read("/proc/meminfo", "") or ""
+    m = re.search(r"^MemTotal:\s*(\d+)\s*kB", meminfo, re.M)
+    hw["ram_bytes"] = int(m.group(1)) * 1024 if m else 0
+
+    dmi = {}
+    for key in ("sys_vendor", "product_name", "board_vendor", "board_name",
+                "bios_version"):
+        dmi[key] = t.read("/sys/class/dmi/id/" + key, "")
+    hw["dmi"] = dmi
+    hw["board_profile"] = ("proart-x870e-creator"
+                           if dmi["board_name"].strip().upper() == PROART_BOARD.upper()
+                           else "generic")
+    uuid = t.read("/sys/class/dmi/id/product_uuid", "")  # root-only file
+    key_src = "|".join([dmi["sys_vendor"], dmi["product_name"], dmi["board_name"],
+                        uuid or "", hw["cpu_model"], str(hw["ram_bytes"] // GIB)])
+    hw["machine_key"] = hashlib.sha256(key_src.encode()).hexdigest()[:16]
+    hw["virtual_machine"] = detect_virt(t, cpuinfo)
+    hw["has_battery"], hw["on_ac_power"] = detect_power(t)
+    hw["gpus"] = detect_gpus(t)
+    hw["disks"] = detect_disks(t)
+    hw["swap_devices"] = [line.split()[0] for line in
+                          (t.read("/proc/swaps", "") or "").splitlines()[1:] if line.strip()]
+    hw["zram_generator_installed"] = t.exists(ZRAM_GENERATOR)
+    hw["root_on_removable_bus"] = detect_portable(t)
+    hw["boot_loader"] = detect_bootloader(t)
+    hw["sched_ext"] = {"state": t.read("/sys/kernel/sched_ext/state", "absent"),
+                       "ops": t.read("/sys/kernel/sched_ext/root/ops", "")}
+    hw["recognized"] = (hw["arch"] == "x86_64"
+                        and hw["cpu_vendor"] in ("AuthenticAMD", "GenuineIntel")
+                        and not hw["virtual_machine"])
+    return hw
+
+
+def detect_x3d(t):
+    """AMD 3D V-Cache optimizer (dual-CCD X3D CPUs, kernel 6.13+)."""
+    for dev in t.glob_dir(X3D_DRIVER_DIR):
+        if dev.startswith("AMDI0101"):
+            path = "%s/%s/amd_x3d_mode" % (X3D_DRIVER_DIR, dev)
+            mode = t.read(path)
+            if mode is not None:
+                return {"path": path, "mode": selected_option(mode)}
+    return None
+
+
+def detect_virt(t, cpuinfo):
+    if t.root:
+        return t.read(TEST_DIR + "/virt", "none") != "none"
+    tool = shutil.which("systemd-detect-virt")
+    if tool:
+        r = subprocess.run([tool, "--quiet"], check=False)
+        return r.returncode == 0
+    return " hypervisor" in cpuinfo
+
+
+# Power supply types that mean "plugged in" when online (kernel ABI sysfs-class-power: type). USB-C
+# chargers show up as USB / USB_PD; some laptops have no Mains entry for them.
+CHARGER_TYPES = ("Mains", "USB", "USB_C", "USB_PD", "USB_PD_DRP", "USB_DCP", "USB_CDP", "USB_ACA", "Wireless")
+
+
+def detect_power(t):
+    """(has_system_battery, on_ac_power). A battery whose scope is "Device" belongs to a game pad,
+    mouse or headset, not to the computer (kernel ABI sysfs-class-power: scope), so a desktop with a
+    wireless pad is still a desktop on mains. A charging battery means power is connected even when no
+    charger entry says so."""
+    has_battery = charging = on_ac = False
+    for s in t.glob_dir("/sys/class/power_supply"):
+        base = "/sys/class/power_supply/%s/" % s
+        if t.read(base + "scope", "") == "Device":
+            continue
+        kind = t.read(base + "type", "")
+        if kind == "Battery":
+            if t.read(base + "present", "1") == "0":
+                continue
+            has_battery = True
+            charging = charging or t.read(base + "status", "") == "Charging"
+        elif kind in CHARGER_TYPES and t.read(base + "online") == "1":
+            on_ac = True
+    # Desktops usually have no battery and no Mains entry.
+    return has_battery, on_ac or charging or not has_battery
+
+
+def detect_ac(t):
+    return detect_power(t)[1]
+
+
+def detect_gpus(t):
+    gpus = []
+    for card in t.glob_dir("/sys/class/drm"):
+        if not re.fullmatch(r"card\d+", card):
+            continue
+        base = "/sys/class/drm/%s/device/" % card
+        vendor = t.read(base + "vendor", "")
+        name = {"0x1002": "amd", "0x10de": "nvidia", "0x8086": "intel"}.get(vendor, "other")
+        g = {"card": card, "vendor_id": vendor, "vendor": name,
+             "device_id": t.read(base + "device", ""),
+             "boot_vga": t.read(base + "boot_vga", "0") == "1",
+             "link_width": t.read(base + "current_link_width", ""),
+             "link_width_max": t.read(base + "max_link_width", ""),
+             "link_speed": t.read(base + "current_link_speed", ""),
+             # Runtime power management: is the GPU allowed to sleep, and is it asleep now?
+             "pm_control": t.read(base + "power/control", ""),
+             "pm_status": t.read(base + "power/runtime_status", "")}
+        vram = t.read(base + "mem_info_vram_total")
+        gtt = t.read(base + "mem_info_gtt_total")
+        if vram and vram.isdigit():
+            g["vram_bytes"] = int(vram)
+        if gtt and gtt.isdigit():
+            g["gtt_bytes"] = int(gtt)
+        # amdgpu iGPUs/APUs report a small carve-out as VRAM (usually <= 2 GiB).
+        if name == "amd" and "vram_bytes" in g:
+            g["likely_apu"] = g["vram_bytes"] <= 2 * GIB
+        gpus.append(g)
+    return gpus
+
+
+def detect_disks(t):
+    disks = []
+    for dev in t.glob_dir("/sys/block"):
+        if not (re.fullmatch(r"nvme\d+n\d+", dev) or re.fullmatch(r"sd[a-z]+", dev)):
+            continue
+        rot = t.read("/sys/block/%s/queue/rotational" % dev, "0")
+        sched = t.read("/sys/block/%s/queue/scheduler" % dev, "")
+        disks.append({"name": dev, "rotational": rot == "1",
+                      "scheduler": selected_option(sched),
+                      "available": options_of(sched)})
+    return disks
+
+
+def detect_portable(t):
+    """True if / lives on a USB or Thunderbolt-attached disk, or on the live
+    ISO. Unknown -> True (the safe answer: never touch boot arguments on a
+    drive that may move)."""
+    mountinfo = t.read("/proc/self/mountinfo", "") or ""
+    src = None
+    for line in mountinfo.splitlines():
+        left, _, right = line.partition(" - ")
+        fields = left.split()
+        if len(fields) >= 5 and fields[4] == "/":
+            parts = right.split()
+            if len(parts) >= 2 and parts[1].startswith("/dev/"):
+                src = parts[1]
+    if not src:
+        return True   # e.g. the archiso live system (overlay on airootfs)
+    name = os.path.basename(src)
+    link = t.p("/sys/class/block/" + name)
+    if not os.path.exists(link):
+        return True
+    real = os.path.realpath(link)
+    if "/usb" in real or "thunderbolt" in real:
+        return True
+    # NVMe in a Thunderbolt/USB4 enclosure is tunnelled PCIe: no "usb" in the
+    # path, but the kernel marks the external PCI device "removable".
+    d = real
+    while len(d) > len(t.p("/sys/devices")):
+        try:
+            with open(os.path.join(d, "removable"), encoding="utf-8") as f:
+                if f.read().strip() == "removable":
+                    return True
+        except OSError:
+            pass
+        d = os.path.dirname(d)
+    return False
+
+
+def detect_bootloader(t):
+    """Which kernel command line files exist: systemd-boot entries,
+    /etc/kernel/cmdline (UKI), or GRUB (which gongfu never edits)."""
+    entries = []
+    for d in BOOTCFG_ENTRY_DIRS:
+        for f in t.glob_dir(d):
+            if f.endswith(".conf"):
+                path = d + "/" + f
+                if args_of(t.read_raw(path), False):
+                    entries.append(path)
+        if entries:
+            break  # the first ESP mount point with entries is the real one
+    return {"systemd_boot_entries": entries,
+            "kernel_cmdline": t.exists(BOOTCFG_CMDLINE),
+            "grub": t.exists("/etc/default/grub")}
+
+
+# ---------------- tuning rules ----------------
+def ppd_command(t):
+    """powerprofilesctl, or a stand-in for tests (GONGFU_TEST_PPD, --root only)."""
+    if t.root:
+        fake = os.environ.get("GONGFU_TEST_PPD")
+        return fake if fake and os.access(fake, os.X_OK) else None
+    return shutil.which("powerprofilesctl")
+
+
+def tune_cpu(t, hw, cfg):
+    want_cfg = PHASE_ALIASES.get(cfg["cpu_profile"].lower().replace(" ", "-"))
+    if want_cfg is None:
+        t.warnings.append("cpu_profile = %s is not known; use gibbous, half-moon, crescent "
+                          "or off" % cfg["cpu_profile"])
+        return
+    if want_cfg == "off":
+        return
+    if hw["cpu_vendor"] == "AuthenticAMD" and hw["amd_pstate_status"] not in ("active", "absent"):
+        t.notes.append("amd_pstate is '%s'. The standard kernels default to 'active' (EPP); remove any "
+                       "amd_pstate= kernel parameter unless you set it on purpose."
+                       % hw["amd_pstate_status"])
+    # Gibbous only on AC power; on battery fall back to Half Moon.
+    want = want_cfg
+    if want == "performance" and not hw["on_ac_power"]:
+        want = "balanced"
+    ppd = ppd_command(t)
+    if ppd and getattr(t, "boot_stage", None) == "main":
+        # At boot the daemon starts only after multi-user.target (its own unit), while gongfu.service must
+        # finish before it; asking it here would wait on it (and form a start-up loop). gongfu-phase.service
+        # sets the moon phase once the daemon is up.
+        t.notes.append("moon phase is set after the power profile daemon starts (gongfu-phase.service)")
+        return
+    if ppd:
+        # power-profiles-daemon (moonphase) owns EPP and the platform profile.
+        # Ask it instead of fighting it.
+        r = subprocess.run([ppd, "get"], capture_output=True, text=True, check=False)
+        old = r.stdout.strip()
+        if r.returncode != 0:
+            t.warnings.append("powerprofilesctl is installed but not answering; "
+                              "start it with: dhp start silver-needle")
+            return
+        avail = subprocess.run([ppd, "list"], capture_output=True, text=True, check=False).stdout
+        if want == "performance" and not re.search(r"^[* ] *performance:", avail, re.M):
+            t.notes.append("this machine has no Gibbous (performance) profile; using Half Moon")
+            want = "balanced"
+        if old == want:
+            t.log("ok      moon phase is %s" % phase(want))
+            return
+        t.plan.append("run     powerprofilesctl set %s  (moon phase %s -> %s)"
+                      % (want, phase(old), phase(want)))
+        if t.apply_changes:
+            if subprocess.run([ppd, "set", want], check=False).returncode == 0:
+                t.changes.append({"kind": "ppd", "old": old, "new": want})
+        return
+    cpus = [c for c in t.glob_dir("/sys/devices/system/cpu") if re.fullmatch(r"cpu\d+", c)]
+    want_epp = {"performance": "performance", "balanced": "balance_performance",
+                "power-saver": "power"}[want]
+    if hw["cpu_vendor"] == "AuthenticAMD" and hw["amd_pstate_status"] == "active":
+        for c in cpus:
+            base = "/sys/devices/system/cpu/%s/cpufreq/" % c
+            avail = options_of(t.read(base + "energy_performance_available_preferences", ""))
+            gov = t.read(base + "scaling_governor", "")
+            if gov == "performance":
+                continue  # EPP is pinned to performance by the governor already
+            if want_epp in avail:
+                t.set_runtime(base + "energy_performance_preference", want_epp,
+                              "amd-pstate EPP, %s" % phase(want))
+        return
+    # Other drivers (acpi-cpufreq, amd-pstate passive/guided): prefer schedutil.
+    for c in cpus:
+        base = "/sys/devices/system/cpu/%s/cpufreq/" % c
+        avail = options_of(t.read(base + "scaling_available_governors", ""))
+        if "schedutil" in avail and t.read(base + "scaling_governor") not in ("performance",):
+            t.set_runtime(base + "scaling_governor", "schedutil", "cpufreq governor")
+
+
+def tune_x3d(t, hw, cfg):
+    x3d = hw.get("x3d")
+    if not x3d:
+        return
+    want = cfg["x3d_mode"]
+    if want == "off":
+        t.notes.append("Processor cache optimizer found (mode %s). Set x3d_mode = cache "
+                       "(games) or frequency in %s to choose." % (x3d["mode"], CONFIG_FILE))
+        return
+    if want not in ("cache", "frequency"):
+        t.warnings.append("x3d_mode = %s is not known; use off, cache or frequency" % want)
+        return
+    t.set_runtime(x3d["path"], want, "processor cache optimizer")
+
+
+# Unwritten file data (dirty page cache). The kernel's limits are 20% of memory before a program that writes
+# is made to wait and 10% before writing starts in the background: on a 64 GB desktop up to ~12 GB can pile up
+# while a game downloads or installs, and flushing it in one go stalls whatever touches the disk next (the game
+# loading a level, the shader cache) for seconds. Fixed small limits keep the flushing steady and short. They
+# also make a copy to a USB stick finish when its progress bar says so, instead of minutes later.
+# Kernel docs: admin-guide/sysctl/vm.rst, dirty_bytes / dirty_background_bytes (writing one zeroes the matching
+# *_ratio). Only on 8 GB or more, and only while the kernel's percentage limits are in use (dirty_bytes = 0),
+# so a limit set by hand is kept.
+DIRTY_BYTES = 256 * MIB
+DIRTY_BACKGROUND_BYTES = 128 * MIB
+DIRTY_RATIO_OF = {"dirty_bytes": "dirty_ratio", "dirty_background_bytes": "dirty_background_ratio"}
+
+
+def writeback_lines(t, hw, cfg):
+    if cfg.get("writeback", "on") != "on":
+        return []
+    if hw.get("ram_bytes", 0) < 8 * GIB:
+        return []
+    if t.read("/proc/sys/vm/dirty_bytes", "0") not in ("0", "") and \
+            t.read("/proc/sys/vm/dirty_bytes", "0") != str(DIRTY_BYTES):
+        t.log("ok      vm.dirty_bytes was set by hand; writeback limits left alone")
+        return []
+    return ["vm.dirty_bytes = %d" % DIRTY_BYTES, "vm.dirty_background_bytes = %d" % DIRTY_BACKGROUND_BYTES]
+
+
+def tune_memory(t, hw, cfg):
+    ram_mib = hw["ram_bytes"] // MIB
+    zram_mib = min(ram_mib // 2, 16384)
+    zram_ok = cfg["zram"] == "on" and hw["zram_generator_installed"]
+    if cfg["zram"] == "on" and not hw["zram_generator_installed"]:
+        t.notes.append("zram skipped: the zram-generator package is not installed "
+                       "(sudo pacman -S zram-generator, then run gongfu again)")
+    if zram_ok and ram_mib > 0:
+        t.write_file("/etc/systemd/zram-generator.conf",
+                     "[zram0]\nzram-size = %d\ncompression-algorithm = zstd\n" % zram_mib,
+                     "zram swap, takes effect next boot")
+    if cfg["sysctl"] == "on":
+        lines = []
+        swaps = hw["swap_devices"]
+        zram_only = bool(swaps) and all("zram" in s for s in swaps)
+        if zram_only or (zram_ok and not swaps):
+            lines += ["vm.swappiness = 180", "vm.page-cluster = 0",
+                      "vm.watermark_boost_factor = 0"]
+        # Arch raised the default to 1048576 in April 2024 (archlinux.org news "Increasing the default
+        # vm.max_map_count value"), which is what games need. Raising it further is folklore: only an
+        # older system below that value is topped up to it.
+        cur = t.read("/proc/sys/vm/max_map_count", "")
+        if cur.isdigit() and 0 < int(cur) < MAX_MAP_COUNT:
+            lines.append("vm.max_map_count = %d" % MAX_MAP_COUNT)
+        # RISKY, opt-in (split_lock = on): the kernel's split-lock mitigation pauses a program that
+        # does split-locked memory access, which some games made for another system do constantly
+        # (stutter). Turning the pause off lets one local program slow every other core (the kernel
+        # docs, admin-guide/sysctl/kernel.rst, split_lock_mitigate). Off by default since 25 Dec 2026.
+        if cfg.get("split_lock", "off") == "on" and t.read("/proc/sys/kernel/split_lock_mitigate", "") == "1":
+            lines.append("kernel.split_lock_mitigate = 0")
+        lines += writeback_lines(t, hw, cfg)
+        if lines:
+            t.write_file("/etc/sysctl.d/90-yutu-gongfu.conf", "\n".join(lines) + "\n",
+                         "kernel memory settings")
+            ratios = {k: t.read("/proc/sys/vm/" + k, "") for k in DIRTY_RATIO_OF.values()}
+            first = len(t.changes)
+            for line in lines:
+                k, _, v = line.partition(" = ")
+                t.set_runtime("/proc/sys/" + k.replace(".", "/"), v, "sysctl now")
+            # Writing a *_bytes limit makes the kernel set its *_ratio twin to 0. Record that too, so
+            # --revert puts the ratio back (writing 0 to a *_bytes file is refused).
+            made = {c["path"] for c in t.changes[first:]}
+            for byte_key, ratio_key in sorted(DIRTY_RATIO_OF.items()):
+                if "/proc/sys/vm/" + byte_key in made and ratios[ratio_key] not in ("", "0"):
+                    t.changes.append({"kind": "runtime", "path": "/proc/sys/vm/" + ratio_key,
+                                      "old": ratios[ratio_key], "new": "0"})
+    # Transparent huge pages (kernel docs admin-guide/mm/transhuge.rst). madvise = only programs that
+    # ask get them (the safe choice); always = every program, can cost compaction stalls (watch
+    # compact_stall in /proc/vmstat with yutu-bench mark/diff). Compare both with yutu-bench before
+    # changing the default.
+    thp = {"on": "madvise"}.get(cfg["thp"], cfg["thp"])
+    if thp not in ("madvise", "always", "off"):
+        t.warnings.append("thp = %s is not known; use on, madvise, always or off" % cfg["thp"])
+    elif thp != "off":
+        base = "/sys/kernel/mm/transparent_hugepage/"
+        if thp in options_of(t.read(base + "enabled", "")):
+            t.set_runtime(base + "enabled", thp, "transparent hugepages")
+        if "defer+madvise" in options_of(t.read(base + "defrag", "")):
+            t.set_runtime(base + "defrag", "defer+madvise", "THP defrag")
+
+
+def tune_io(t, hw, cfg):
+    if cfg["io_scheduler"] != "on":
+        return
+    # DEVTYPE=="disk": the KERNEL globs also match partitions (nvme0n1p1, sda1),
+    # which have no queue/scheduler and would log udev errors on every boot.
+    match = 'ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", '
+    # NVMe: "none" (no reordering) is fastest for these drives. kyber is an opt-in only if a big
+    # download makes games stutter; the benchmarks behind it are old (Phoronix, Linux 5.6 NVMe).
+    nvme = cfg.get("nvme_scheduler", "none")
+    if nvme not in ("none", "kyber"):
+        t.warnings.append("nvme_scheduler = %s is not known; use none or kyber" % nvme)
+        nvme = "none"
+    t.write_file("/etc/udev/rules.d/60-yutu-gongfu-iosched.rules", "\n".join([
+        match + 'KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}="%s"' % nvme,
+        match + 'KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="0", '
+        'ATTR{queue/scheduler}="mq-deadline"',
+        match + 'KERNEL=="sd[a-z]*", ATTR{queue/rotational}=="1", '
+        'ATTR{queue/scheduler}="bfq"',
+    ]), "I/O scheduler per disk type")
+    for d in hw["disks"]:
+        if d["name"].startswith("nvme"):
+            want = nvme
+        elif d["rotational"]:
+            want = "bfq"
+        else:
+            want = "mq-deadline"
+        if want in d["available"]:
+            t.set_runtime("/sys/block/%s/queue/scheduler" % d["name"], want, "I/O scheduler now")
+
+
+def tune_board(t, hw, cfg):
+    """Board-specific notes and the one safe file for the ProArt X870E-Creator."""
+    if hw["board_profile"] != "proart-x870e-creator":
+        return
+    if cfg["sensors"] == "on":
+        if t.exists("/etc/modules-load.d/yutu-proart-sensors.conf"):
+            # yutu-install's board profile already loads nct6775.
+            t.notes.append("Board sensors: nct6775 already loaded by "
+                           "/etc/modules-load.d/yutu-proart-sensors.conf")
+        else:
+            t.write_file("/etc/modules-load.d/yutu-gongfu-sensors.conf", "nct6775\n",
+                         "board fan/voltage sensors (nct6775), next boot")
+    t.notes.append("This motherboard: if the 2.5 GbE port drops after "
+                   "idle, use the 10 GbE port; see "
+                   "/usr/local/share/yutu/boards/proart-x870e-creator/README.md.")
+    dgpus = [g for g in hw["gpus"] if g["vendor"] in ("nvidia", "amd")
+             and not g.get("likely_apu")]
+    if len(dgpus) >= 2:
+        for g in dgpus:
+            if g["link_width"].isdigit() and int(g["link_width"]) < 8:
+                t.notes.append("%s runs at PCIe x%s. For x8/x8 leave M.2_2 empty (it shares "
+                               "lanes with PCIEX16(G5)_2)." % (g["card"], g["link_width"]))
+
+
+WIFI_CONF = "/etc/NetworkManager/conf.d/30-yutu-gongfu-wifi.conf"
+# NetworkManager's wifi.powersave: 2 = power saving off for every Wi-Fi connection (3 = on, its usual default).
+WIFI_POWERSAVE_OFF = ("[connection]\n"
+                      "# Wi-Fi power saving off: the card answers at once instead of napping between packets,\n"
+                      "# so online games get a steady ping. gongfu writes this only where it costs no battery.\n"
+                      "wifi.powersave = 2")
+
+
+def has_wifi(t):
+    return any(t.exists("/sys/class/net/%s/wireless" % n) or t.exists("/sys/class/net/%s/phy80211" % n)
+               for n in t.glob_dir("/sys/class/net"))
+
+
+def tune_wifi(t, hw, cfg):
+    """Wi-Fi power saving: on a computer with no battery it saves nothing worth having, and on several cards
+    (some Wi-Fi 6E/7 ones in particular) the naps between packets show up as ping spikes and drops in games."""
+    mode = cfg.get("wifi_power_save", "auto")
+    if mode not in ("auto", "off", "system"):
+        t.warnings.append("wifi_power_save = %s is not known; use auto, off or system" % mode)
+        return
+    if mode == "system" or not has_wifi(t):
+        return
+    if not t.exists("/usr/lib/systemd/system/NetworkManager.service"):
+        return
+    if mode == "auto" and hw.get("has_battery"):
+        t.log("ok      Wi-Fi power saving left on (this computer has a battery; wifi_power_save = off "
+              "turns it off)")
+        return
+    t.write_file(WIFI_CONF, WIFI_POWERSAVE_OFF, "Wi-Fi power saving off, from the next connection")
+
+
+def tune_gpu(t, hw, cfg):
+    gpus = hw["gpus"]
+    if any(g["vendor"] == "nvidia" for g in gpus):
+        if t.exists("/sys/module/nvidia") or nvidia_module_installed(t):
+            # Arch's nvidia-utils already turns on nvidia_drm modeset and fbdev and
+            # video-memory preservation on suspend, so only ReBAR is ours to set.
+            if cfg["nvidia_rebar"] == "on":
+                t.write_file("/etc/modprobe.d/yutu-gongfu-nvidia.conf",
+                             "options nvidia NVreg_EnableResizableBar=1",
+                             "graphics card Resizable BAR, next boot")
+            if cfg.get("nvidia_shader_cache", "auto") == "auto":
+                t.write_file("/etc/environment.d/60-yutu-gongfu-shadercache.conf", SHADER_CACHE_ENV,
+                             "bigger graphics shader cache (10 GB), next login")
+            check_nvidia_suspend(t, hw)
+        elif nvidia_all_old(gpus):
+            t.notes.append("This graphics card is older than GTX 16xx / RTX 20xx: the current maker's driver does "
+                           "not support it, so it runs on the free driver (nouveau, NVK for Vulkan). For Vulkan "
+                           "games: sudo pacman -S vulkan-nouveau lib32-vulkan-nouveau")
+        else:
+            t.warnings.append("A graphics card that needs its maker's driver was found, but that driver is "
+                              "not installed: running on nouveau/NVK. If you accept the maker's licence: "
+                              "sudo pacman -S nvidia-open nvidia-utils lib32-nvidia-utils")
+    check_nvidia_sleep(t, hw, cfg)
+    amd = [g for g in gpus if g["vendor"] == "amd"]
+    if amd and cfg["amd_gtt"] != "off" and hw["ram_bytes"]:
+        ram = hw["ram_bytes"]
+        keep = max(8 * GIB, ram // 4)
+        gtt_bytes = max(ram - keep, 0)
+        pages = gtt_bytes // 4096
+        hw["amd_gtt_recommendation"] = {
+            "gtt_gib": round(gtt_bytes / GIB, 1),
+            "karg": "ttm.pages_limit=%d" % pages,
+            "note": "GTT is system RAM reached over PCIe/fabric: it prevents out-of-memory "
+                    "failures but is much slower than VRAM on a discrete card.",
+        }
+        if cfg["amd_gtt"] == "apply":
+            apply_gtt_kargs(t, hw, pages)
+        else:
+            t.plan.append("advise  shared GPU memory (GTT): about %.1f GiB possible with kernel parameter "
+                          "'%s' (set amd_gtt = apply in %s, then sudo gongfu --apply)"
+                          % (gtt_bytes / GIB, hw["amd_gtt_recommendation"]["karg"],
+                             CONFIG_FILE))
+
+
+# Arch Wiki, PRIME -> "PCI-Express Runtime D3 (RTD3) Power Management": let the
+# kernel put the NVIDIA GPU (VGA and 3D controller functions) to sleep when the
+# driver is bound, and keep it on when it is not.
+NVIDIA_PM_RULES = """\
+ACTION=="bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000", TEST=="power/control", ATTR{power/control}="auto"
+ACTION=="bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030200", TEST=="power/control", ATTR{power/control}="auto"
+ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="unbind", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030200", TEST=="power/control", ATTR{power/control}="on"
+"""
+
+
+# Since driver 590 (Arch news, 20 Dec 2025) the official packages run only Turing (GTX 16xx, RTX 20xx) and
+# newer, whose PCI device numbers start at 0x1e00. Same rule as yutu-install's has_nvidia.
+NVIDIA_FIRST_SUPPORTED = 0x1E00
+
+
+def nvidia_all_old(gpus):
+    """True when every NVIDIA card has a known device number below Turing's."""
+    ids = []
+    for g in gpus:
+        if g["vendor"] != "nvidia":
+            continue
+        try:
+            ids.append(int(g.get("device_id", ""), 16))
+        except ValueError:
+            return False      # unknown: assume a current card
+    return bool(ids) and all(i < NVIDIA_FIRST_SUPPORTED for i in ids)
+
+
+def check_nvidia_sleep(t, hw, cfg):
+    """Hybrid laptops: the NVIDIA GPU should sleep (runtime D3) when no game uses it.
+    Report what it does now; if sleeping is switched off, add the Arch Wiki udev rule."""
+    gpus = hw["gpus"]
+    has_igpu = any(g["vendor"] == "intel" or g.get("likely_apu") for g in gpus)
+    if not has_igpu or not hw.get("has_battery"):
+        return
+    if not (t.exists("/sys/module/nvidia") or nvidia_module_installed(t)):
+        return
+    for g in gpus:
+        if g["vendor"] != "nvidia" or g["boot_vga"]:
+            continue
+        card, ctl, st = g["card"], g["pm_control"], g["pm_status"]
+        if ctl == "on":
+            if cfg["nvidia_runtime_pm"] == "auto":
+                t.write_file("/etc/udev/rules.d/80-yutu-gongfu-nvidia-pm.rules", NVIDIA_PM_RULES,
+                             "let the graphics card sleep when idle (RTD3 rule), next boot")
+            t.warnings.append("%s (graphics card) is not allowed to sleep (power/control = on): it uses "
+                              "battery even when no game runs.%s" % (card, "" if cfg["nvidia_runtime_pm"]
+                              == "auto" else " Set nvidia_runtime_pm = auto in " + CONFIG_FILE + "."))
+        elif st == "suspended":
+            t.notes.append("%s (graphics card) is asleep while idle - good for battery." % card)
+        elif st == "active":
+            t.notes.append("%s (graphics card) is awake now. Fine during a game; when idle it should read "
+                           "'suspended' in /sys/class/drm/%s/device/power/runtime_status within about "
+                           "10 s. If not, see what keeps it open: lsof /dev/nvidia* (status bar GPU "
+                           "modules, nvidia-smi and external monitors on the card's ports wake it)."
+                           % (card, card))
+        d3 = ""
+        for gid in t.glob_dir("/proc/driver/nvidia/gpus"):
+            for line in (t.read("/proc/driver/nvidia/gpus/%s/power" % gid, "") or "").splitlines():
+                if line.strip().startswith("Runtime D3 status:"):
+                    d3 = line.split(":", 1)[1].strip()
+        if d3 and not d3.lower().startswith("enabled"):
+            t.warnings.append("The graphics driver reports Runtime D3 status: %s. The GPU cannot power "
+                              "down; check the NVreg_DynamicPowerManagement option and the BIOS "
+                              "graphics mode (Hybrid, not Discrete only)." % d3)
+
+
+def check_nvidia_suspend(t, hw):
+    """Report only, never changes anything: sleep and wake with the NVIDIA driver (its README,
+    "Configuring Power Management Support"). The driver saves video memory to a file on suspend,
+    so the folder needs free space at least the size of the card's memory, and the
+    nvidia-suspend/resume services must be on. Reports in 2026 conflict: test many sleep cycles
+    (yutu-sleeptest) before trusting it on a laptop."""
+    params = t.read("/proc/driver/nvidia/params", "") or ""
+    m = re.search(r"^PreserveVideoMemoryAllocations:\s*(\d+)", params, re.M)
+    if not m:
+        return
+    if m.group(1) != "1":
+        t.notes.append("Graphics driver: video memory is not kept over sleep "
+                       "(PreserveVideoMemoryAllocations = 0); games may lose their picture after wake.")
+        return
+    wants = "/etc/systemd/system/systemd-suspend.service.wants/"
+    missing = [u for u in ("nvidia-suspend.service", "nvidia-resume.service")
+               if not t.exists(wants + u) and not t.exists("/usr/lib/systemd/system/systemd-suspend.service.wants/" + u)]
+    if missing:
+        t.warnings.append("Graphics driver keeps video memory over sleep but %s %s not switched on: "
+                          "sudo systemctl enable %s" % (" and ".join(missing),
+                                                         "is" if len(missing) == 1 else "are",
+                                                         " ".join(missing)))
+    tmp = re.search(r"^TemporaryFilePath:\s*\"?([^\"\n]*)", params, re.M)
+    folder = (tmp.group(1).strip() if tmp else "") or "/var/tmp"
+    vram = max([g.get("vram_bytes", 0) for g in hw["gpus"] if g["vendor"] == "nvidia"] or [0])
+    if vram and not t.root:
+        try:
+            st = os.statvfs(folder)
+            free = st.f_bavail * st.f_frsize
+        except OSError:
+            free = None
+        if free is not None and free < vram:
+            t.warnings.append("Sleep may fail: %s has %.1f GB free but the graphics card has %.1f GB "
+                              "of memory to save." % (folder, free / GIB, vram / GIB))
+
+
+def kernel_version(t):
+    """(major, minor) of the running kernel, or None."""
+    m = re.match(r"(\d+)\.(\d+)", t.read("/proc/sys/kernel/osrelease", "") or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def health_checks(t, hw, cfg):
+    """Report only: things that quietly cost speed or stability. Never changes anything."""
+    # Microcode: the processor maker's fixes, loaded early at boot from this file (package amd-ucode /
+    # intel-ucode; kernel docs admin-guide/microcode.rst).
+    ucode = {"AuthenticAMD": ("amd-ucode", "/boot/amd-ucode.img"),
+             "GenuineIntel": ("intel-ucode", "/boot/intel-ucode.img")}.get(hw["cpu_vendor"])
+    if ucode and not hw["virtual_machine"] and t.exists("/boot") and not t.exists(ucode[1]):
+        t.warnings.append("The processor's microcode update is not installed (%s missing): it carries the "
+                          "maker's stability and speed fixes. sudo pacman -S %s, then reboot." % (ucode[1], ucode[0]))
+    # ntsync (kernel 6.14+; the game layer's README, version 11): games made for another system sync faster through /dev/ntsync.
+    kv = kernel_version(t)
+    if kv and kv >= (6, 14) and not t.exists("/dev/ntsync"):
+        t.notes.append("The fast game-sync device /dev/ntsync is missing on kernel %d.%d: is the ntsync-autoload "
+                       "package installed? (sudo modprobe ntsync loads it for now.)" % kv)
+    # Swap order: compressed memory swap (zram) should be used before any disk swap (higher priority).
+    zram_prio, disk = [], []
+    for line in (t.read("/proc/swaps", "") or "").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 5 or not parts[-1].lstrip("-").isdigit():
+            continue
+        (zram_prio if "zram" in parts[0] else disk).append((parts[0], int(parts[-1])))
+    if zram_prio:
+        low = min(p for _, p in zram_prio)
+        for name, prio in disk:
+            if prio >= low:
+                t.warnings.append("Swap %s (priority %d) is used before the fast compressed swap (priority %d): "
+                                  "give it a lower priority (pri= in /etc/fstab, e.g. pri=10)." % (name, prio, low))
+
+
+def apply_gtt_kargs(t, hw, pages):
+    if hw["root_on_removable_bus"]:
+        t.warnings.append("amd_gtt = apply ignored: running from a portable drive or the "
+                          "live ISO, and boot parameters would follow the drive to other PCs.")
+        return
+    if not t.interactive:
+        t.notes.append("amd_gtt = apply: boot parameters are only changed by an interactive "
+                       "'sudo gongfu --apply', never at boot.")
+        return
+    bl = hw["boot_loader"]
+    targets = list(bl["systemd_boot_entries"])
+    if bl["kernel_cmdline"]:
+        targets.append(BOOTCFG_CMDLINE)
+    if not targets:
+        where = "/etc/default/grub" if bl["grub"] else "this boot loader"
+        t.warnings.append("amd_gtt = apply: gongfu only edits boot entries in loader/entries/ and "
+                          "/etc/kernel/cmdline. For %s add ttm.pages_limit=%d by hand."
+                          % (where, pages))
+        return
+    key, want = "ttm.pages_limit", "ttm.pages_limit=%d" % pages
+    ours = set()
+    for c in load_state(t)["bootcfg"]:
+        ours.update(c.get("args", []))
+    # Values set by someone else (in the files or the running kernel): leave them.
+    seen = set(a for a in (t.read("/proc/cmdline", "") or "").split()
+               if a.startswith(key + "="))
+    per_file = {}
+    for path in targets:
+        args = [a for a in args_of(t.read_raw(path), path == BOOTCFG_CMDLINE)
+                if a.startswith(key + "=")]
+        per_file[path] = args
+        seen.update(args)
+    foreign = [a for a in seen if a != want and a not in ours]
+    if foreign:
+        t.warnings.append("amd_gtt = apply skipped: %s was set by someone else; gongfu will "
+                          "not override it." % " ".join(sorted(foreign)))
+        return
+    for path in targets:
+        remove = [a for a in per_file[path] if a != want]
+        t.edit_bootcfg(path, [want], remove, "shared GPU memory (GTT) limit, needs a reboot")
+    if BOOTCFG_CMDLINE in targets:
+        t.notes.append("/etc/kernel/cmdline is used for unified kernel images: run "
+                       "'sudo mkinitcpio -P' to rebuild them, then reboot.")
+
+
+def nvidia_module_installed(t):
+    if t.root:
+        return t.exists(TEST_DIR + "/nvidia-installed")
+    return subprocess.run(["modinfo", "-n", "nvidia"], capture_output=True,
+                          check=False).returncode == 0
+
+
+# ---------------- config, state, revert ----------------
+# Settings whose values gongfu only compares here (the others are checked where they are used, with their own
+# warning). A value outside its list would quietly mean "off" or "dry-run", so it is reported and the default kept.
+CONFIG_CHOICES = {
+    "mode": ("dry-run", "apply"),
+    "zram": ("on", "off"),
+    "sysctl": ("on", "off"),
+    "split_lock": ("on", "off"),
+    "io_scheduler": ("on", "off"),
+    "sensors": ("on", "off"),
+    "nvidia_rebar": ("on", "off"),
+    "writeback": ("on", "off"),
+    "nvidia_runtime_pm": ("auto", "off"),
+    "nvidia_shader_cache": ("auto", "off"),
+    "amd_gtt": ("off", "recommend", "apply"),
+}
+
+
+def load_config(t, path_override=None):
+    """Read the settings file over the defaults. Nothing in it is dropped without a word: an unknown setting
+    (a typo), a line that is not 'setting = value' and a value gongfu does not know each give a warning that
+    names the line, and the default is kept."""
+    cfg = dict(DEFAULT_CONFIG)
+    if path_override:
+        name = path_override
+        try:
+            with open(path_override, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            raise SystemExit("%s: cannot read config %s: %s" % (PROG, path_override, (e.strerror or str(e)).lower()))
+        except UnicodeDecodeError:
+            raise SystemExit("%s: cannot read config %s: it is not a text file" % (PROG, path_override))
+    else:
+        name = CONFIG_FILE
+        text = t.read(CONFIG_FILE, "")
+
+    def warn(n, msg):
+        line = "%s line %d: %s" % (name, n, msg)
+        if line not in t.warnings:
+            t.warnings.append(line)
+
+    for n, raw in enumerate((text or "").splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if "=" not in line:
+            warn(n, "'%s' is not a setting (write: setting = value); ignored" % line)
+            continue
+        k, _, v = line.partition("=")
+        k, v = k.strip(), v.strip().strip('"').strip().lower()
+        if k not in cfg:
+            near = difflib.get_close_matches(k, list(DEFAULT_CONFIG), n=1)
+            warn(n, "unknown setting '%s'%s; ignored" % (k, " (did you mean %s?)" % near[0] if near else ""))
+            continue
+        if "off" in CONFIG_CHOICES.get(k, ()) and v in ("no", "false", "0", "disabled"):
+            v = "off"                     # a plain way to say no stays no: it must never fall back to "on"
+        if k in CONFIG_CHOICES and v not in CONFIG_CHOICES[k]:
+            warn(n, "%s = %s is not known; use %s. Keeping %s = %s"
+                 % (k, v or "(empty)", " or ".join(CONFIG_CHOICES[k]), k, DEFAULT_CONFIG[k]))
+            continue
+        cfg[k] = v
+    return cfg
+
+
+def empty_state():
+    return {"files": {}, "runtime": [], "commands": [], "bootcfg": []}
+
+
+def load_state(t):
+    try:
+        with open(t.p(STATE_FILE), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return empty_state()
+    for k, v in empty_state().items():
+        data.setdefault(k, v)
+    return data
+
+
+def save_json(t, path, data):
+    os.makedirs(os.path.dirname(t.p(path)), exist_ok=True)
+    tmp = t.p(path) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, t.p(path))
+
+
+def boot_id(t):
+    return t.read("/proc/sys/kernel/random/boot_id", "unknown")
+
+
+def record(t, hw):
+    state = load_state(t)
+    this_boot = boot_id(t)
+    # Runtime values from earlier boots were reset by the reboot; drop them.
+    state["runtime"] = [r for r in state["runtime"] if r.get("boot_id") == this_boot]
+    for c in t.changes:
+        if c["kind"] == "file":
+            # Keep the first backup we ever took; it is the user's original.
+            prev = state["files"].get(c["path"], {})
+            state["files"][c["path"]] = {"backup": prev.get("backup") or c["backup"]}
+        elif c["kind"] == "runtime":
+            state["runtime"].append(dict(c, boot_id=this_boot))
+        elif c["kind"] == "bootcfg":
+            state["bootcfg"].append(c)
+        else:
+            state["commands"].append(c)
+    state["machine_key"] = hw["machine_key"]
+    state["last_apply"] = int(time.time())
+    save_json(t, STATE_FILE, state)
+
+
+def revert(t):
+    state = load_state(t)
+    actions = []
+    for path, info in sorted(state["files"].items()):
+        t._check_file(path)
+        backup = info.get("backup")
+        if backup and os.path.exists(t.p(backup)):
+            actions.append(("restore %s from %s" % (path, backup),
+                            lambda p=path, b=backup: shutil.copy2(t.p(b), t.p(p))))
+        else:
+            cur = t.read(path)
+            if cur is not None and cur.startswith(MANAGED_HEADER):
+                actions.append(("remove  %s" % path, lambda p=path: os.remove(t.p(p))))
+    # Boot config: take out only the parameters gongfu added, so kernel or
+    # boot loader updates made since then are kept.
+    ours_by_path = {}
+    for c in state["bootcfg"]:
+        ours_by_path.setdefault(c["path"], set()).update(c.get("args", []))
+    for path, ours in sorted(ours_by_path.items()):
+        t._check_bootcfg(path)
+        text = t.read_raw(path)
+        if text is None:
+            continue
+        new = edit_kernel_args(text, [], sorted(ours), path == BOOTCFG_CMDLINE)
+        if new != text:
+            def undo_boot(p=path, n=new):
+                with open(t.p(p), "w", encoding="utf-8") as f:
+                    f.write(n)
+            actions.append(("edit    %s: remove %s" % (path, " ".join(sorted(ours))),
+                            undo_boot))
+    this_boot = boot_id(t)
+    for r in reversed(state["runtime"]):
+        if r.get("boot_id") != this_boot:
+            continue  # already undone by the reboot
+        t._check_runtime(r["path"])
+        if r["old"] == "0" and r["path"].rsplit("/", 1)[-1] in DIRTY_RATIO_OF:
+            continue  # 0 = "use the ratio": put back by the ratio's own record, and the kernel refuses 0 here
+
+        def undo(r=r):
+            with open(t.p(r["path"]), "w", encoding="utf-8") as f:
+                f.write(r["old"])
+        actions.append(("set     %s back to %s" % (r["path"], r["old"]), undo))
+    ppd = ppd_command(t)
+    for c in reversed(state["commands"]):
+        if c["kind"] == "ppd" and ppd and c.get("old") in PHASES:
+            actions.append(("run     powerprofilesctl set %s  (back to %s)"
+                            % (c["old"], phase(c["old"])),
+                            lambda c=c: subprocess.run([ppd, "set", c["old"]], check=False)))
+    if not actions:
+        print("%s: nothing to revert." % PROG)
+        return 0
+    for text, fn in actions:
+        print(("" if t.apply_changes else "[dry-run] ") + text)
+        if t.apply_changes:
+            try:
+                fn()
+            except OSError as e:
+                print("%s: warning: %s: %s" % (PROG, text, e), file=sys.stderr)
+    if t.apply_changes:
+        save_json(t, STATE_FILE, dict(empty_state(), reverted=int(time.time())))
+        print("%s: reverted. Reboot to finish undoing zram, udev, modules and boot "
+              "parameter changes." % PROG)
+        if any(p == BOOTCFG_CMDLINE for p in ours_by_path):
+            print("%s: /etc/kernel/cmdline changed: run 'sudo mkinitcpio -P' before "
+                  "rebooting." % PROG)
+        if load_config(t)["mode"] == "apply":
+            print("%s: note: %s still says mode = apply, so the next boot will apply the "
+                  "settings again. Set mode = dry-run to stop that." % (PROG, CONFIG_FILE))
+    else:
+        print("%s: dry run. Add --apply to really revert." % PROG)
+    return 0
+
+
+# ---------------- main ----------------
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog=PROG,
+        description="Gongfu: detect this machine and tune Yutu for it, carefully. "
+                    "Dry run unless --apply.")
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--dry-run", action="store_true", help="only print what would change (default)")
+    g.add_argument("--apply", action="store_true", help="really make the changes")
+    g.add_argument("--boot", action="store_true",
+                   help="used by gongfu.service: apply only if mode = apply in the config; "
+                        "never changes boot parameters")
+    ap.add_argument("--phase-only", action="store_true",
+                    help="used by gongfu-phase.service with --boot: only set the moon phase")
+    ap.add_argument("--revert", action="store_true",
+                    help="undo recorded changes (combine with --apply to do it)")
+    ap.add_argument("--detect", action="store_true", help="print the hardware profile as JSON")
+    ap.add_argument("--config", help="read this config file instead of " + CONFIG_FILE)
+    ap.add_argument("--root", default="", help=argparse.SUPPRESS)  # for tests: fake / tree
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--no-id", action="store_true",
+                    help="leave the machine key out of the output (used by yutu-report)")
+    ap.add_argument("--version", action="version", version="%s %s" % (PROG, VERSION))
+    args = ap.parse_args(argv)
+
+    t = Tuner(args.root, apply_changes=False, verbose=args.verbose,
+              interactive=not args.boot)
+    cfg = load_config(t, args.config)
+    want_apply = args.apply or (args.boot and cfg["mode"] == "apply")
+    t.boot_stage = ("phase" if args.phase_only else "main") if args.boot else None
+
+    if args.revert:
+        if args.boot:
+            print("%s: --revert cannot be combined with --boot." % PROG, file=sys.stderr)
+            return 2
+        t.apply_changes = args.apply
+        if t.apply_changes and not t.root and os.geteuid() != 0:
+            print("%s: --revert --apply needs root." % PROG, file=sys.stderr)
+            return 1
+        return revert(t)
+
+    if not t.exists("/proc/cpuinfo"):
+        print("%s: this system has no /proc/cpuinfo; nothing to do." % PROG)
+        return 0
+    hw = detect(t)
+    if args.detect:
+        print(json.dumps(hw, indent=2, sort_keys=True))
+        return 0
+
+    if want_apply and not hw["recognized"]:
+        t.warnings.append("hardware not recognised (arch=%s vendor=%s vm=%s): dry run only"
+                          % (hw["arch"], hw["cpu_vendor"], hw["virtual_machine"]))
+        want_apply = False
+    if want_apply and not t.root and os.geteuid() != 0:
+        print("%s: --apply needs root." % PROG, file=sys.stderr)
+        return 1
+    t.apply_changes = want_apply
+
+    # A portable drive may have moved to another PC since the last run. The
+    # per-machine files below are simply rewritten for this machine.
+    prev = load_state(t)
+    if prev.get("machine_key") and prev["machine_key"] != hw["machine_key"]:
+        t.plan.append("note    different machine from last run; settings recomputed for this one")
+
+    rules = (tune_cpu,) if args.phase_only else (tune_cpu, tune_x3d, tune_memory, tune_io, tune_board, tune_wifi,
+                                                  tune_gpu, health_checks)
+    for rule in rules:
+        try:
+            rule(t, hw, cfg)
+        except PermissionError as e:
+            t.warnings.append(str(e))
+
+    hw["applied"] = want_apply
+    hw["plan"] = t.plan
+    hw["notes"] = t.notes
+    hw["warnings"] = t.warnings
+    if want_apply:
+        record(t, hw)
+        if not args.phase_only:
+            save_json(t, PROFILE_FILE, hw)
+
+    # The board as the machine reports it (its own DMI name), not our profile id.
+    board = (hw["dmi"]["board_name"].strip() or "board profile") if hw["board_profile"] != "generic" else "generic"
+    print("gongfu %s on %s (%s, %s), %s" % (
+        VERSION, hw["cpu_model"], board, "machine key left out" if args.no_id else hw["machine_key"],
+        "APPLY" if want_apply else "dry run"))
+    for line in t.plan or ["nothing to change"]:
+        print("  " + line)
+    for n in t.notes:
+        print("  note: " + n)
+    for w in t.warnings:
+        print("  warning: " + w)
+    if not want_apply:
+        print("No changes made. Run 'sudo gongfu --apply' to apply, "
+              "'sudo gongfu --revert --apply' to undo.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""yutu-talk - Talk to type: hold a key, talk, let go, and the words are typed where the cursor is.
+
+    yutu-talk on [--yes] | off | status
+                                  the switch (off until switched on). The first "on" shows the voice model's size
+                                  and source and downloads it only after a clear yes (--yes: already agreed)
+    yutu-talk start               begin listening (the key going down runs this)
+    yutu-talk stop                stop, turn the speech into words and type them (the key coming up)
+    yutu-talk cancel              stop listening and throw the sound away
+
+Key: hold SUPER + T (hypr/yutu-talk.lua). Everything happens on this computer: the sound goes to a file in memory
+($XDG_RUNTIME_DIR, never the disk), is turned into words by the speech program, and is deleted at once; nothing is
+sent anywhere and no recording is kept. While the microphone is on a notification says "Listening" and stays until
+it is off again.
+
+Never typed into a password field: when the field in front is a password field, a lock or sign-in window, or a
+window that cannot say what its field is (a terminal, which may be asking for a password), the words go to the
+clipboard instead, with a note, and nothing is typed. The speech program runs only while it turns the words out and
+then ends, so its memory is given back between uses.
+
+The model's own name appears only in the
+credits; this tool and its notes say "Talk to type". NOT YET RUN ON LINUX (written 28 Dec 2026).
+"""
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+NAME = "Talk to type"
+# The model file, its checksum and where it comes from (read on the official pages, 28 Dec 2026; the licence is MIT).
+MODEL_FILE = "ggml-base.en-q5_1.bin"
+MODEL_SHA256 = "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
+MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + MODEL_FILE
+MODEL_MB = 60
+MODEL_FROM = "the speech program's own model page (huggingface.co/ggerganov/whisper.cpp), MIT licence"
+SPEECH_PROGRAMS = ("whisper-cli", "whisper-cpp")         # the Arch package's program name, newest first
+LONGEST_S = 60                                            # a held key never listens longer than this
+NOTE_ID = "yutu-talk"
+# Windows whose whole purpose is a secret: never typed into, whatever their field says.
+SECRET_CLASSES = ("pinentry", "polkit", "hyprlock", "gcr-prompter", "org.gnome.keyring", "greeter", "lxqt-policykit",
+                  "org.kde.polkit", "keepass", "bitwarden", "1password")
+# Windows that cannot say what their field is (no accessibility tree): words go to the clipboard there.
+UNKNOWN_FIELD_CLASSES = ("kitty", "foot", "alacritty", "org.wezfurlong.wezterm", "xterm", "konsole",
+                         "org.gnome.console", "com.mitchellh.ghostty")
+
+
+# ------------------------------------------------------------------------------------------------ places
+
+def config_path(env):
+    home = env.get("HOME") or os.path.expanduser("~")
+    return os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "yutu", "talk-to-type")
+
+
+def model_path(env):
+    home = env.get("HOME") or os.path.expanduser("~")
+    return os.path.join(env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "yutu", "talk", MODEL_FILE)
+
+
+def run_dir(env):
+    base = env.get("XDG_RUNTIME_DIR")
+    return os.path.join(base, "yutu-talk") if base else None
+
+
+def is_on(env):
+    try:
+        with open(config_path(env), encoding="utf-8") as fh:
+            return fh.read(8).strip() == "on"
+    except OSError:
+        return False
+
+
+def set_on(env, on):
+    p = config_path(env)
+    if not on:
+        if os.path.exists(p):
+            os.unlink(p)
+        return
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write("on\n")
+
+
+# ------------------------------------------------------------------------------------------------ the model
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def model_ready(env):
+    p = model_path(env)
+    return os.path.isfile(p) and sha256_of(p) == MODEL_SHA256
+
+
+def fetch_model(env, fetch=None):
+    """Download the model once, into a part file, and keep it only when its checksum matches. True when ready."""
+    p = model_path(env)
+    if model_ready(env):
+        return True
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    part = p + ".part"
+    fetch = fetch or _curl
+    try:
+        if not fetch(MODEL_URL, part):
+            return False
+        if sha256_of(part) != MODEL_SHA256:
+            return False
+        os.replace(part, p)
+        return True
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
+
+
+def _curl(url, dest):
+    if not shutil.which("curl"):
+        return False
+    return subprocess.run(["curl", "-fL", "--proto", "=https", "--retry", "2", "-o", dest, "--", url],
+                          stdin=subprocess.DEVNULL, timeout=1800).returncode == 0
+
+
+# ------------------------------------------------------------------------------------------------ the field in front
+
+def window_class(active_json):
+    try:
+        data = json.loads(active_json or "{}")
+    except ValueError:
+        return ""
+    return str(data.get("class") or data.get("initialClass") or "").lower() if isinstance(data, dict) else ""
+
+
+def where_words_go(cls, field):
+    """"type", "clipboard" or "refuse". field: "password", "text" or None (the window cannot say)."""
+    if any(cls.startswith(s) for s in SECRET_CLASSES) or field == "password":
+        return "refuse"
+    if field == "text":
+        return "type"
+    return "clipboard"
+
+
+def focused_field(timeout_s=0.5):
+    """"password", "text" or None, from the accessibility tree (what screen readers use). None when it cannot say."""
+    try:
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi
+    except (ImportError, ValueError):
+        return None
+    end = time.monotonic() + timeout_s
+    desktop = Atspi.get_desktop(0)
+    stack = [desktop.get_child_at_index(i) for i in range(desktop.get_child_count())]
+    seen = 0
+    while stack and seen < 4000 and time.monotonic() < end:
+        node = stack.pop()
+        seen += 1
+        if node is None:
+            continue
+        try:
+            states = node.get_state_set()
+            if states.contains(Atspi.StateType.FOCUSED):
+                role = node.get_role()
+                if role == Atspi.Role.PASSWORD_TEXT:
+                    return "password"
+                if states.contains(Atspi.StateType.EDITABLE):
+                    return "text"
+            if states.contains(Atspi.StateType.SHOWING) or node.get_role() == Atspi.Role.APPLICATION:
+                stack.extend(node.get_child_at_index(i) for i in range(min(node.get_child_count(), 400)))
+        except Exception:                     # an app that leaves the tree half-way: skip it
+            continue
+    return None
+
+
+# ------------------------------------------------------------------------------------------------ the words
+
+def clean_words(text):
+    """The speech program's output as one line: no timestamps, no "[BLANK_AUDIO]"-style marks, single spaces."""
+    out = []
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("[") and "-->" in line:
+            line = line.split("]", 1)[1].strip()
+        if line.startswith(("[", "(")) and line.endswith(("]", ")")):
+            continue
+        if line:
+            out.append(line)
+    return " ".join(" ".join(out).split())
+
+
+def speech_argv(program, model, wav, threads):
+    return [program, "-m", model, "-f", wav, "-l", "en", "-t", str(threads), "-nt", "-np"]
+
+
+# ------------------------------------------------------------------------------------------------ commands
+
+def note(text, urgent=False, keep=False):
+    if shutil.which("notify-send"):
+        argv = ["notify-send", "-a", NAME, "-h", "string:x-canonical-private-synchronous:" + NOTE_ID]
+        argv += ["-u", "critical" if urgent else "normal", "-t", "0" if keep else "4000", NAME, text]
+        subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cmd_start(env):
+    if not is_on(env):
+        note("Talk to type is off. Switch it on in Appearance, or run: yutu-talk on")
+        return 1
+    if not model_ready(env):
+        note("The voice model is not here yet. Run: yutu-talk on")
+        return 1
+    rd = run_dir(env)
+    if not rd or not shutil.which("pw-record"):
+        note("The microphone cannot be used here.", urgent=True)
+        return 1
+    os.makedirs(rd, mode=0o700, exist_ok=True)
+    cmd_cancel(env, quiet=True)
+    wav = os.path.join(rd, "words.wav")
+    child = subprocess.Popen(["timeout", str(LONGEST_S), "pw-record", "--rate", "16000", "--channels", "1",
+                              "--format", "s16", wav], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    with open(os.path.join(rd, "pid"), "w") as fh:
+        fh.write(str(child.pid))
+    note("Listening… let go of the key when you are done.", keep=True)
+    return 0
+
+
+def _stop_recorder(rd):
+    try:
+        with open(os.path.join(rd, "pid")) as fh:
+            pid = int(fh.read().strip())
+        os.unlink(os.path.join(rd, "pid"))
+    except (OSError, ValueError):
+        return False
+    try:
+        os.killpg(pid, signal.SIGINT)                 # pw-record closes the file properly on SIGINT
+        for _ in range(30):
+            os.killpg(pid, 0)
+            time.sleep(0.05)
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return True
+
+
+def cmd_cancel(env, quiet=False):
+    rd = run_dir(env)
+    if rd:
+        _stop_recorder(rd)
+        wav = os.path.join(rd, "words.wav")
+        if os.path.exists(wav):
+            os.unlink(wav)
+    if not quiet:
+        note("Stopped. Nothing was kept.")
+    return 0
+
+
+def cmd_stop(env):
+    rd = run_dir(env)
+    if not rd or not _stop_recorder(rd):
+        return 1
+    wav = os.path.join(rd, "words.wav")
+    try:
+        program = next((p for p in SPEECH_PROGRAMS if shutil.which(p)), None)
+        if not program or not os.path.exists(wav):
+            note("Nothing was heard.")
+            return 1
+        note("Turning your words into text…")
+        t0 = time.monotonic()
+        r = subprocess.run(speech_argv(program, model_path(env), wav, max(1, min(4, os.cpu_count() or 1))),
+                           capture_output=True, text=True, timeout=120)
+        words = clean_words(r.stdout) if r.returncode == 0 else ""
+        took = time.monotonic() - t0
+    finally:
+        if os.path.exists(wav):
+            os.unlink(wav)                            # no recording is kept, whatever happened
+    if not words:
+        note("No words were heard.")
+        return 1
+    active = ""
+    if shutil.which("hyprctl"):
+        active = subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True).stdout
+    where = where_words_go(window_class(active), focused_field())
+    if where == "refuse":
+        note("This is a password or sign-in field, so nothing was typed.", urgent=True)
+        return 1
+    if where == "type" and shutil.which("wtype"):
+        subprocess.run(["wtype", "-"], input=words, text=True)
+        note("Typed (%.1f s)." % took)
+    elif shutil.which("wl-copy"):
+        subprocess.run(["wl-copy", "--"], input=words, text=True)
+        note("Copied: paste it with Ctrl+V. This window cannot say what its field is, so nothing was typed.")
+    _log_time(env, took, len(words))
+    return 0
+
+
+def _log_time(env, took, n):
+    rd = run_dir(env)
+    try:
+        with open(os.path.join(rd, "times"), "a") as fh:
+            fh.write("%.2f %d\n" % (took, n))
+    except OSError:
+        pass
+
+
+def ask_text():
+    return "%s needs its voice model once: about %d MB, from %s. It stays on this computer." % (NAME, MODEL_MB, MODEL_FROM)
+
+
+def agree(env, assume_yes=False, ask=None, tty=None):
+    """The person's clear yes before the download: a question at a terminal, or a notification with Download and
+    Not now buttons. No answer is a no."""
+    if assume_yes:
+        return True
+    if ask is not None:
+        return bool(ask(ask_text()))
+    if tty if tty is not None else sys.stdin.isatty():
+        try:
+            return input(ask_text() + " Download it? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+    if not shutil.which("notify-send"):
+        return False
+    try:
+        r = subprocess.run(["notify-send", "-a", NAME, "--wait", "-A", "yes=Download (%d MB)" % MODEL_MB,
+                            "-A", "no=Not now", NAME, ask_text()], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.stdout.strip() == "yes"
+
+
+def cmd_switch(env, word, assume_yes=False):
+    if word == "status":
+        print("%s is %s; voice model %s." % (NAME, "on" if is_on(env) else "off",
+                                              "ready" if model_ready(env) else "not downloaded"))
+        return 0
+    if word == "off":
+        set_on(env, False)
+        print("%s is off." % NAME)
+        return 0
+    if not model_ready(env):
+        if not agree(env, assume_yes):
+            print("Nothing was downloaded. %s stays off." % NAME)
+            return 1
+        print("Getting the voice model, checked before it is kept…")
+    if not fetch_model(env):
+        print("The voice model could not be downloaded or did not match its checksum. %s stays off." % NAME)
+        return 1
+    set_on(env, True)
+    print("%s is on. Hold SUPER + T, talk, and let go." % NAME)
+    return 0
+
+
+def main(argv=None, env=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = dict(os.environ if env is None else env)
+    word = argv[0] if argv else "status"
+    if word in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if word in ("on", "off", "status"):
+        return cmd_switch(env, word, assume_yes="--yes" in argv[1:])
+    if word == "start":
+        return cmd_start(env)
+    if word == "stop":
+        return cmd_stop(env)
+    if word == "cancel":
+        return cmd_cancel(env)
+    sys.stderr.write("usage: yutu-talk on|off|status|start|stop|cancel\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

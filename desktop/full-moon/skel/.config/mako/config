@@ -1,0 +1,38 @@
+# Yutu OS - mako notifications
+# Palette: moon-white background, ink-blue text, light-blue border.
+# The background is fully solid (alpha FF) so a window behind never shows through the words.
+# Moon Mirror's render.py mako_config rewrites this file when a look is applied and must keep the same rules.
+font=Noto Sans 11
+background-color=#F3F8FDFF
+text-color=#16283C
+border-color=#3A8AC7
+progress-color=over #2B6FAB
+border-size=2
+border-radius=12
+padding=12
+margin=12
+# Wide enough for two short lines; long text wraps onto more lines (up to `height`) instead of ending in "...".
+width=380
+height=240
+max-visible=4
+# Notices kept for the list in the quick settings panel (left alone, this program keeps 5).
+max-history=50
+default-timeout=6000
+anchor=top-right
+
+[urgency=low]
+border-color=#4C6178
+
+[urgency=high]
+border-color=#B23A33
+default-timeout=0
+
+# Do not disturb (quick settings: makoctl mode -a do-not-disturb). Normal notifications are kept quietly in the
+# list (makoctl history); urgent ones still show. Moon Mirror's render.py mako_config needs the same lines
+# (it rewrites this file when a look is applied; see desktop/quick-moon/README.md).
+[mode=do-not-disturb]
+invisible=1
+on-notify=none
+
+[mode=do-not-disturb urgency=high]
+invisible=0

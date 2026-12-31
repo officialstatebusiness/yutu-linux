@@ -1,0 +1,37 @@
+#!/bin/bash
+# Yutu splash guard (start-up image build step).
+#
+# If start-up has to stop at the rescue prompt (for example the USB drive never
+# showed up), the boot splash used to stay on screen in front of it: a person
+# saw a lit, black screen and nothing else. The live-medium hook calls
+# launch_interactive_shell directly, so the splash's own "emergency" step never
+# runs. This hook wraps launch_interactive_shell so the splash is taken down and
+# a short plain message is shown first.
+#
+# The original function is copied out of init_functions when the image is built,
+# so the rescue prompt itself always matches the installed start-up tools.
+# Must come after "plymouth" and before "archiso" in HOOKS.
+
+build() {
+    # YUTU_INIT_FUNCTIONS is only for the tests in os/archiso/tests/.
+    local src="${YUTU_INIT_FUNCTIONS:-/usr/lib/initcpio/init_functions}" body
+
+    body="$(sed -n '/^launch_interactive_shell() {$/,/^}$/{s/^launch_interactive_shell() {$/_yutu_shell_prompt() {/;p;}' "$src" 2>/dev/null)"
+    case "$body" in
+        '_yutu_shell_prompt() {'*'}') ;;
+        *)
+            warning "yutu-splash-guard: could not read launch_interactive_shell from '%s'; skipping" "$src"
+            return 0
+            ;;
+    esac
+
+    printf '%s\n' "$body" >"${BUILDROOT}/yutu-shell-prompt"
+    add_runscript
+}
+
+help() {
+    cat <<'HELPEOF'
+Takes the boot splash down before the start-up rescue prompt opens, and shows
+a short message saying what to try, so the prompt is never hidden.
+HELPEOF
+}

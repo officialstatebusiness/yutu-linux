@@ -1,0 +1,20 @@
+# Yutu OS - fcitx5 global settings. Only values that differ from fcitx5's own defaults are here.
+[Hotkey]
+# Holding the switch key and pressing it again steps through the list (fcitx5 default).
+EnumerateWithTriggerKeys=True
+
+[Hotkey/TriggerKeys]
+# SUPER + Space switches English <-> Pinyin. The window manager catches it first and runs `fcitx5-remote -t`
+# (yutu-input.lua); listing it here too keeps it working if that bind is removed. Control+Space
+# (the fcitx5 default) is left free because code editors use it for completion.
+0=Super+space
+
+[Behavior]
+# One input state for the whole desktop: switching to Pinyin applies to every window, the way a
+# keyboard switch is expected to work (fcitx5 default is per window).
+ShareInputState=All
+
+[Behavior/DisabledAddons]
+# Online word suggestions are off: they would send what you type to an outside service, and Yutu
+# does not send your data anywhere. With this addon off, fcitx5 never asks to turn it on.
+0=cloudpinyin

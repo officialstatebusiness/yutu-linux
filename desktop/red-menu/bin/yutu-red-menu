@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""yutu-red-menu: the red game menu, a trial beside Yutu's built-in menu (desktop/red-menu/README.md).
+
+  yutu-red-menu                 start the menu (or bring the running one to the front)
+  yutu-red-menu show | toggle   show it, or show or hide it; starts it when none is running
+  yutu-red-menu hide | quit     talk to the running menu
+  yutu-red-menu trial on | off | status
+                                the switch: with it on, SUPER + H and the pad's Home button open this menu
+                                instead of the built-in one (yutu-terrace hands over; see moonterrace/redtrial.py)
+  yutu-red-menu serve --dev     test stand: only the local server, any browser may open the page
+  yutu-red-menu check           print what the menu found on this computer and stop
+"""
+
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.environ.get("YUTU_MENU_LIB"), os.path.join(HERE, "..", "lib"), os.path.join(HERE, "..", "lib", "yutu-red-menu"),
+                  "/usr/local/lib/yutu-red-menu"):
+    if candidate and os.path.isfile(os.path.join(candidate, "yutumenu", "__init__.py")):
+        sys.path.insert(0, os.path.abspath(candidate))
+        break
+
+# The safety net after updates comes first, so it still works when the rest of the menu does not load.
+for _safety in (os.path.join(HERE, "..", "lib", "yutu-red-menu", "rescue", "safety.py"), os.path.join(HERE, "..", "lib", "yutumenu", "safety.py")):
+    if __name__ == "__main__" and os.path.isfile(_safety):
+        try:
+            import importlib.util
+            _spec = importlib.util.spec_from_file_location("yutu_menu_safety", _safety)
+            _net = importlib.util.module_from_spec(_spec)
+            _spec.loader.exec_module(_net)
+            _net.gate(sys.argv, HERE)
+        except Exception as _e:  # the safety net must never stop the menu
+            print("yutu-red-menu: the safety net did not run (%s)." % type(_e).__name__, file=sys.stderr)
+        break
+
+from yutumenu import VERSION, server, shell, system, trial  # noqa: E402
+
+
+HOME_PORT = 47613
+
+
+def web_dir():
+    for candidate in (os.environ.get("YUTU_MENU_WEB"), os.path.join(HERE, "..", "web"), os.path.join(HERE, "..", "share", "yutu-red-menu", "web"),
+                      "/usr/local/share/yutu-red-menu/web"):
+        if candidate and os.path.isfile(os.path.join(candidate, "index.html")):
+            return os.path.abspath(candidate)
+    sys.exit("yutu-red-menu: the menu's page (web/index.html) was not found.")
+
+
+def runtime_file():
+    base = os.environ.get("XDG_RUNTIME_DIR")
+    if not base and sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"), "Library", "Caches", "yutu-menu-test")
+    return os.path.join(base, "yutu-red-menu.json") if base else None
+
+
+def read_runtime():
+    path = runtime_file()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data.get("port"), int) and isinstance(data.get("key"), str) else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def write_runtime(port, key):
+    path = runtime_file()
+    if not path:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"port": port, "key": key, "pid": os.getpid()}, fh)
+
+
+def drop_runtime():
+    path = runtime_file()
+    try:
+        data = read_runtime()
+        if path and data and data.get("pid") == os.getpid():
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def control(word, quiet=False):
+    """Send one word to the running menu. True when it answered yes."""
+    data = read_runtime()
+    if not data:
+        if not quiet:
+            print("yutu-red-menu: no menu is running.", file=sys.stderr)
+        return False
+    req = urllib.request.Request("http://127.0.0.1:%d/control" % data["port"], data=json.dumps({"do": word}).encode("utf-8"),
+                                 headers={"Content-Type": "application/json", "X-Yutu-Key": data["key"]}, method="POST")
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))          # never through a proxy
+        with opener.open(req, timeout=5) as resp:
+            return bool(json.loads(resp.read().decode("utf-8")).get("ok"))
+    except (urllib.error.URLError, OSError, ValueError):
+        if not quiet:
+            print("yutu-red-menu: the menu did not answer.", file=sys.stderr)
+        return False
+
+
+def cmd_serve(args):
+    computer = system.make()
+    try:                                                  # one address, so camera and microphone are asked for once
+        menu = server.MenuServer(computer, web_dir(), port=args.port or HOME_PORT, dev=True, demo=args.demo, verbose=args.verbose)
+    except OSError:
+        if args.port:
+            raise
+        menu = server.MenuServer(computer, web_dir(), port=0, dev=True, demo=args.demo, verbose=args.verbose)
+    url = menu.url()
+    print("Yutu game menu %s (test stand, %s). Open %s  -  Ctrl+C stops it." % (VERSION, "stand-in computer" if args.demo else computer.mode, url), flush=True)
+    if args.open:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", url], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        menu.serve()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_run(args):
+    if control("ping", quiet=True):                       # one menu per session: wake the one that is there
+        return 0 if control("show") else 1
+    computer = system.make()
+    box = {}
+
+    def on_control(word):
+        keeper = box["shell"]
+        if word == "show":
+            return keeper.show()
+        if word == "hide":
+            return keeper.hide()
+        if word == "toggle":
+            return keeper.toggle()
+        if word == "quit":
+            keeper.hide()
+            box["menu"].stop()
+            return True
+        return False
+
+    # The same port each time, when it is free: the browser remembers "may use the camera" for one address only.
+    # The browser keeps the lock, players and folders per address, so when the usual port is taken (a second person's
+    # menu) the next fixed ones are tried, not a random one. A random port is the last resort.
+    ports = [args.port] if args.port else [HOME_PORT + n for n in range(8)] + [0]
+    for port in ports:
+        try:
+            menu = server.MenuServer(computer, web_dir(), port=port, dev=False, on_control=on_control, verbose=args.verbose)
+            break
+        except OSError:
+            if port == ports[-1]:
+                raise
+    if args.window == "browser":
+        keeper = shell.Shell(menu.url(), browser=args.browser)
+    else:
+        keeper = shell.WebviewShell(menu.url())
+    box["shell"], box["menu"] = keeper, menu
+    computer.on_hide = keeper.hide_later
+    if not keeper.browser:
+        print("yutu-red-menu: no web browser was found to show the menu in. Install one, or set YUTU_MENU_BROWSER.", file=sys.stderr)
+        return 1
+    write_runtime(menu.port, menu.key)
+
+    def stop(_signum, _frame):
+        keeper.hide()
+        menu.stop()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if not args.hidden:
+        keeper.show()
+    try:
+        menu.serve()
+    finally:
+        keeper.hide()
+        drop_runtime()
+    return 0
+
+
+def cmd_check(_args):
+    computer = system.make()
+    state = computer.state()
+    kinds = {}
+    for item in state["items"]:
+        kinds[item["kind"]] = kinds.get(item["kind"], 0) + 1
+    print("Yutu game menu %s, on: %s" % (VERSION, state["mode"]))
+    if state["mode"] == "linux":
+        print("Yutu quick-settings code found: %s" % ("yes" if computer.quick else "NO (Wi-Fi, sound and power parts are left out)"))
+        print("Browser for the menu window: %s" % (shell.find_browser() or "NONE FOUND"))
+    print("Found: %s" % ", ".join("%d %s" % (n, k + "s") for k, n in sorted(kinds.items())) or "nothing")
+    print("Starter Play row: %s" % ", ".join(computer.items[i]["title"] for i in state["starter"]["play"] if i in computer.items))
+    print("Starter Apps row: %s" % ", ".join(computer.items[i]["title"] if i in computer.items else i for i in state["starter"]["apps"]))
+    print("Status: %s" % json.dumps(state["status"], ensure_ascii=False))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="yutu-red-menu", description="The red game menu (a trial).")
+    parser.add_argument("command", nargs="?", default="run", choices=["run", "serve", "show", "hide", "toggle", "quit", "check", "trial"])
+    parser.add_argument("switch", nargs="?", choices=["on", "off", "status"], help="with trial: the switch")
+    parser.add_argument("--dev", action="store_true", help="with serve: the test stand (always on for serve)")
+    parser.add_argument("--demo", action="store_true", help="with serve: use the stand-in computer inside the page")
+    parser.add_argument("--open", action="store_true", help="with serve: open the page in the default browser")
+    parser.add_argument("--port", type=int, default=0, help="port on this computer (default: any free one)")
+    parser.add_argument("--hidden", action="store_true", help="with run: start without showing the menu yet")
+    parser.add_argument("--window", choices=["webview", "browser"], default="webview",
+                        help="with run: Yutu's own web view window (default), or a web browser")
+    parser.add_argument("--browser", default=None, help="with --window browser: the browser program")
+    parser.add_argument("--verbose", action="store_true", help="print each request")
+    args = parser.parse_args(argv)
+    if args.command == "serve":
+        return cmd_serve(args)
+    if args.command == "check":
+        return cmd_check(args)
+    if args.command == "trial":
+        return cmd_trial(args)
+    if args.command == "run":
+        return cmd_run(args)
+    if args.command in ("show", "toggle") and not control("ping", quiet=True):
+        return start_detached()                           # none running: start it, shown
+    return 0 if control(args.command) else 1
+
+
+def start_detached(wait_s=6.0):
+    """Start the menu in the background and return once it answers (0), or 1 when it did not in time: then
+    yutu-terrace opens the built-in menu. The caller (a key press) is never left waiting on the menu itself."""
+    import time
+    try:
+        subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "run"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return 1
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        if control("ping", quiet=True):
+            return 0
+    return 1
+
+
+def cmd_trial(args):
+    if args.switch in ("on", "off"):
+        if not trial.set_on(args.switch == "on"):
+            print("yutu-red-menu: the switch could not be saved.", file=sys.stderr)
+            return 1
+        if args.switch == "off":
+            control("quit", quiet=True)
+    print("The red menu trial is %s." % ("on" if trial.is_on() else "off"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

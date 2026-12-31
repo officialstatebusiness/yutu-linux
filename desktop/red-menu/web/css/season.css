@@ -1,0 +1,53 @@
+/* Seasonal looks (js/seasons.js) and the tea-house loading screen (js/teaload.js). */
+
+#season { position: fixed; inset: 0; z-index: 7; overflow: hidden; pointer-events: none; }
+#season i { position: absolute; top: -4vh; width: calc(var(--u) * 14 * var(--size)); height: calc(var(--u) * 14 * var(--size)); opacity: .5; animation: season-fall 20s linear infinite; }
+.season-spring i { background: #ffc2d4; border-radius: 80% 0 70% 10%; }
+.season-autumn i { background: #e08a2e; border-radius: 0 75% 0 75%; }
+.season-autumn i:nth-child(odd) { background: #b8441f; }
+.season-winter i { background: #fff; border-radius: 50%; scale: .6; }
+.season-newyear i { background: #e3262f; height: calc(var(--u) * 20 * var(--size)); width: calc(var(--u) * 12 * var(--size)); border-radius: 2px; }
+.season-newyear i:nth-child(3n) { background: #f2c14e; }
+#season.season-summer i { top: auto; bottom: 8vh; width: calc(var(--u) * 7 * var(--size)); height: calc(var(--u) * 7 * var(--size)); border-radius: 50%; background: #e9ff8a; box-shadow: 0 0 8px 2px #c8f050; animation-name: season-firefly; animation-timing-function: ease-in-out; }
+@keyframes season-fall { from { transform: translate(0, 0) rotate(0); } 50% { transform: translate(4vw, 54vh) rotate(200deg); } to { transform: translate(-2vw, 110vh) rotate(420deg); } }
+@keyframes season-firefly { 0%, 100% { transform: translate(0, 0); opacity: 0; } 30% { transform: translate(3vw, -10vh); opacity: .7; } 70% { transform: translate(-2vw, -22vh); opacity: .3; } }
+body.office #season, body.at-desktop #season, body.studio-open #season, body.saving #season, body.still #season, body.no-motion #season, body.calm #season, body.resting #season, body.opening #season { display: none; }
+@media (prefers-reduced-motion: reduce) { #season { display: none; } }
+
+/* ---- the tea house ---- */
+body .cardwrap.tea-screen, body.opening .cardwrap.tea-screen { align-items: center; padding-bottom: 0; }
+body .cardwrap.tea-screen.open, body.opening .cardwrap.tea-screen.open { background: radial-gradient(ellipse at 50% 40%, #3a2216, #120a07 75%); }
+body .cardwrap.tea-screen .card { flex-direction: column; align-items: center; text-align: center; background: transparent; box-shadow: none; color: #f6e8d0; }
+body .cardwrap.tea-screen .card p { color: #cdb999; }
+body .cardwrap.tea-screen .card .btns { justify-content: center; }
+body .cardwrap .card .moonwait.teaload { width: max(240px, calc(var(--u) * 460)); height: max(200px, calc(var(--u) * 383)); max-width: 100%; margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; outline: 0; clip-path: none; overflow: visible; animation: none; }
+body .cardwrap .card .moonwait.teaload::before, body .cardwrap .card .moonwait.teaload::after { content: none; }
+.teaload svg { width: 100%; height: 100%; }
+.teaload .window { fill: none; stroke: #7a4a2a; stroke-width: 3; }
+.teaload .window .moon { fill: #f4e3b5; opacity: .16; stroke: none; }
+.teaload .table { fill: #6b3c22; }
+.teaload .pot { fill: #9c4a32; transform-origin: 120px 70px; transform: rotate(-12deg); }
+.teaload .pot .line { fill: none; stroke: #9c4a32; stroke-width: 7; stroke-linecap: round; }
+.teaload .cup { fill: none; stroke: #bfe0cf; stroke-width: 3.5; stroke-linecap: round; }
+.teaload .stream { fill: none; stroke: #d9a24a; stroke-width: 4; stroke-linecap: round; stroke-dasharray: 100 100; animation: tea-stream 4.4s ease-in forwards; }
+.teaload .tea { fill: #b9782c; transform-origin: 71px 170px; animation: tea-fill 4s .4s ease-out both; }
+.teaload .vapor path { fill: none; stroke: #f6e8d0; stroke-width: 2; stroke-linecap: round; opacity: 0; animation: tea-vapor 3s ease-in-out infinite; }
+.teaload .vapor path:nth-child(1) { animation-delay: 3.4s; }
+.teaload .vapor path:nth-child(2) { animation-delay: 4.1s; }
+.teaload .vapor path:nth-child(3) { animation-delay: 4.8s; }
+@keyframes tea-stream { 0% { stroke-dashoffset: 100; } 12%, 90% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: -100; } }
+@keyframes tea-fill { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes tea-vapor { 0% { opacity: 0; transform: translateY(6px); } 45% { opacity: .55; } 100% { opacity: 0; transform: translateY(-10px); } }
+.moonwait.done .stream, .moonwait.fail .stream { display: none; }
+.moonwait.done .tea { animation: none; }
+/* real figures from the launcher (teaload.fill): the cup stands at the figure, and the pot keeps pouring until full */
+.teaload.measured .tea { animation: none; transform: scaleY(var(--tea, 0)); transition: transform .45s ease-out; }
+.teaload.measured .stream { animation: none; stroke-dashoffset: 0; }
+.teaload.measured.full .stream { display: none; }
+.moonwait.fail .tea, .moonwait.fail .vapor { display: none; }
+body.no-motion .teaload .stream, body.no-motion .teaload .vapor { display: none; }
+body.no-motion .teaload .tea { animation: none; }
+@media (prefers-reduced-motion: reduce) { .teaload .stream, .teaload .vapor { display: none; } .teaload .tea { animation: none; } }
+/* the looks give every card a frame and cut corners; the tea house has none */
+body .cardwrap.tea-screen .card { border: 0; clip-path: none; outline: 0; }
+body .cardwrap.tea-screen .card::before, body .cardwrap.tea-screen .card::after { content: none; }

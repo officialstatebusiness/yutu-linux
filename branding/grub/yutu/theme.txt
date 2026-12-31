@@ -1,0 +1,59 @@
+# Yutu boot menu theme - part of Da Hong Pao (boot + init layer).
+# Original artwork, GPL-3.0-or-later, CarbonViber. See README.md in this folder.
+# The dark menu panel and the Yutu wordmark are painted into background.png;
+# the boxes below line up with that panel (x 7%-47%, y 35%-79%).
+
+title-text: ""
+desktop-image: "background.png"
+desktop-image-scale-method: "stretch"
+desktop-color: "#0E1420"
+terminal-font: "Unifont Regular 16"
+terminal-left: "8%"
+terminal-top: "36%"
+terminal-width: "38%"
+terminal-height: "40%"
+terminal-border: "0"
+
++ boot_menu {
+    left = 8%
+    top = 37%
+    width = 38%
+    height = 33%
+    item_font = "Unifont Regular 16"
+    item_color = "#C9CED6"
+    selected_item_font = "Unifont Regular 16"
+    selected_item_color = "#F4F1EA"
+    item_height = 36
+    item_padding = 14
+    item_spacing = 6
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    selected_item_pixmap_style = "select_*.png"
+    scrollbar = false
+}
+
++ progress_bar {
+    id = "__timeout__"
+    left = 8%
+    top = 72%
+    width = 38%
+    height = 22
+    font = "Unifont Regular 16"
+    text = "@TIMEOUT_NOTIFICATION_MIDDLE@"
+    text_color = "#F4F1EA"
+    fg_color = "#1F4E8C"
+    bg_color = "#16233A"
+    border_color = "#6E9BD1"
+}
+
++ label {
+    left = 8%
+    top = 75.5%
+    width = 38%
+    height = 20
+    align = "center"
+    font = "Unifont Regular 16"
+    color = "#6E9BD1"
+    text = "Up and down to choose, Enter to start"
+}

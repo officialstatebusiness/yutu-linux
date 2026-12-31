@@ -1,0 +1,14 @@
+[Desktop Entry]
+# Yutu menu override (see vim.desktop): same tool, a plain name a first-time user understands.
+Type=Application
+Name=Typing Languages
+GenericName=Input methods
+Comment=Add Chinese (Pinyin) and other ways of typing, and choose the switch key
+Exec=/usr/bin/fcitx5-configtool
+TryExec=fcitx5-configtool
+Icon=fcitx
+Categories=Settings;
+Keywords=settings;input;method;pinyin;chinese;keyboard;typing;language;fcitx;
+StartupNotify=false
+X-AppStream-Ignore=true
+NotShowIn=KDE

@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# yutu-boot-guard - run by pacman (hook /etc/pacman.d/hooks/90-yutu-boot-guard.hook) before it installs or
+# updates a kernel, whoever started it: tieguanyin, plain "pacman -Syu", or any other tool.
+#
+# The classic way an update leaves a computer that will not start: the kernel is updated while the boot
+# partition is not mounted, so the new kernel lands in the empty /boot folder on the main disk, the boot menu
+# keeps starting the old kernel, and its modules are gone (no Wi-Fi, no USB, often no desktop). (Arch Wiki:
+# "EFI system partition", and "Pacman/Tips and tricks".) This stops the whole update before anything changes
+# when /etc/fstab lists /boot, /efi or /boot/efi (without noauto) and it is not mounted.
+#
+# The other classic way: the boot partition (often small, and shared with other systems' files) is nearly full,
+# so the new kernel or its start-up image is only half written. The kernels (vmlinuz-*) and start-up images
+# (initramfs-*.img) in /boot get written again, over the old files, so the old files' room counts as usable.
+# It asks for free space >= half their size (room for them to grow by half), and at least 64 MB.
+# YUTU_BOOT_MIN_FREE_MB=N asks for N MB instead (0 turns this check off).
+#
+# Exit 1 makes pacman cancel the transaction (AbortOnFail). Anything it cannot read or measure counts as fine,
+# so it never blocks an update by mistake.
+
+set -uo pipefail
+
+case "${1:-}" in
+    "") ;;
+    -h|--help)
+        echo "yutu-boot-guard - run by pacman before a kernel update: stops it while /boot, /efi or /boot/efi"
+        echo "(listed in /etc/fstab without noauto) is not mounted, or while /boot has too little free space"
+        echo "(YUTU_BOOT_MIN_FREE_MB=N sets how much is needed). Exit 1 stops the update. See: man yutu-boot-guard"
+        exit 0 ;;
+    *)
+        echo "yutu-boot-guard: takes no options (see: yutu-boot-guard --help)" >&2
+        exit 2 ;;
+esac
+
+# ---- every boot partition in /etc/fstab is mounted
+check_mounted() {
+    local fstab="${YUTU_FSTAB:-/etc/fstab}" mounts="${YUTU_MOUNTS:-/proc/self/mounts}"
+    local dev dir _type opts _rest missing="" first
+    [[ -r "$fstab" && -r "$mounts" ]] || return 0
+    while read -r dev dir _type opts _rest; do
+        [[ -z "${dev:-}" || "$dev" == \#* ]] && continue
+        case "$dir" in /boot | /efi | /boot/efi) ;; *) continue ;; esac
+        [[ ",${opts:-}," == *,noauto,* ]] && continue
+        awk -v d="$dir" '$2 == d { found = 1 } END { exit !found }' "$mounts" || missing="${missing:+$missing }$dir"
+    done <"$fstab"
+
+    [[ -z "$missing" ]] && return 0
+    first="${missing%% *}"
+    cat >&2 <<MSG
+==> Yutu: $missing is not mounted, so a new kernel would not reach the boot menu and the computer
+    might not start properly. Nothing was changed: the update was stopped.
+    Mount it, then run the update again:
+        sudo mount $first
+    (If $first is meant to stay unmounted, mark it "noauto" in /etc/fstab.)
+MSG
+    exit 1
+}
+
+# ---- there is room in /boot to write the kernels and start-up images again
+file_kb() {   # size of a file in KB, rounded up; 0 when it cannot be read
+    local bytes
+    bytes="$(wc -c 2>/dev/null <"$1")" || bytes=0
+    echo $(( (bytes + 1023) / 1024 ))
+}
+
+check_space() {
+    local boot="${YUTU_BOOT_DIR:-/boot}" set_mb="${YUTU_BOOT_MIN_FREE_MB:-}"
+    local f free_kb need_kb images_kb=0
+
+    if [[ -n "$set_mb" && ! "$set_mb" =~ ^[0-9]+$ ]]; then
+        echo "yutu-boot-guard: YUTU_BOOT_MIN_FREE_MB=$set_mb is not a whole number of MB; ignored." >&2
+        set_mb=""
+    fi
+
+    if [[ -n "$set_mb" ]]; then
+        need_kb=$(( 10#$set_mb * 1024 ))
+    else
+        for f in "$boot"/vmlinuz-* "$boot"/initramfs-*.img; do
+            [[ -f "$f" ]] && images_kb=$(( images_kb + $(file_kb "$f") ))
+        done
+        need_kb=$(( (images_kb + 1) / 2 ))
+        (( need_kb < 64 * 1024 )) && need_kb=$(( 64 * 1024 ))
+    fi
+    (( need_kb == 0 )) && return 0
+
+    # "/." so that an automounted /boot is mounted and measured, not the folder under it.
+    free_kb="$(df -Pk "$boot/." 2>/dev/null | awk 'NR == 2 { print $4 }')" || free_kb=""
+    if [[ ! "$free_kb" =~ ^[0-9]+$ ]]; then
+        echo "yutu-boot-guard: could not measure the free space in $boot; the update goes on." >&2
+        return 0
+    fi
+    (( free_kb >= need_kb )) && return 0
+
+    cat >&2 <<MSG
+==> Yutu: $boot is too full for a new kernel: $(( free_kb / 1024 )) MB free, and the update needs $(( (need_kb + 1023) / 1024 )) MB.
+    A half-written kernel or start-up image can leave the computer unable to start.
+    Nothing was changed: the update was stopped.
+    The largest files there:
+MSG
+    # -xdev: only what is on this partition (not a second one mounted inside it).
+    find -H "$boot" -xdev -type f -print0 2>/dev/null |
+        while IFS= read -r -d '' f; do printf '%s %s\n' "$(file_kb "$f")" "$f"; done |
+        sort -rn | head -n 5 |
+        while read -r kb f; do printf '        %5s MB  %s\n' "$(( (kb + 1023) / 1024 ))" "$f" >&2; done
+    cat >&2 <<MSG
+    Make room, then run the update again. For example:
+      - delete old spare start-up images ($boot/initramfs-*-fallback.img), if you do not use them
+        (if they are still being built, also remove 'fallback' from PRESETS in /etc/mkinitcpio.d/*.preset);
+      - remove a kernel you do not use:  sudo pacman -R <name>   (keep at least one, such as linux).
+    Leave files that belong to other systems alone.
+MSG
+    exit 1
+}
+
+check_mounted
+check_space
+exit 0

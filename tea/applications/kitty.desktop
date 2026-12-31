@@ -1,0 +1,17 @@
+[Desktop Entry]
+# Yutu menu override (see vim.desktop): the terminal keeps its place in the menu under a plain name.
+# It opens through 'yutu-ai terminal', which tries foot first (software-drawn: solid, light, works without
+# 3D graphics), kitty only when foot is missing, and moves on if one closes at once.
+# 'yutu-ai terminal' only opens a shell, so this entry is not offered as a terminal for running other
+# programs (no TerminalEmulator category, no X-TerminalArg* keys); those go straight to foot.
+Version=1.0
+Type=Application
+Name=Terminal
+GenericName=Terminal
+Comment=Type commands (for advanced use; everyday things never need it)
+TryExec=yutu-ai
+StartupNotify=false
+Exec=yutu-ai terminal
+Icon=utilities-terminal
+Categories=System;
+Keywords=terminal;console;shell;command;kitty;foot;

@@ -1,0 +1,30 @@
+#!/usr/bin/python3 -I
+"""yutu-terrace: Yutu's game menu (desktop/moon-terrace/README.md).
+
+-I (isolated): a key press must start fast and must not pick up modules from the current folder.
+Only `yutu-terrace daemon` loads the toolkit, and it does so itself, after it has told systemd that it is ready
+(moonterrace/app.py). `run`, `link` and `stats` never do.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+DESKTOP = os.path.join(HERE, "..", "..")
+SYSTEM_LIB = os.path.join(DESKTOP, "full-moon", "system", "usr", "local", "lib")
+# (package, a folder named by the environment, the installed folder, the folder in the source tree)
+PLACES = (
+    ("moonterrace", "MOONTERRACE_LIB", "/usr/local/lib/moonterrace", os.path.join(HERE, "..", "lib")),
+    ("yutudock", "YUTU_DOCK_LIB", "/usr/local/lib/yutu-dock", os.path.join(SYSTEM_LIB, "yutu-dock")),
+    ("moonmirror", "MOONMIRROR_LIB", "/usr/local/lib/moonmirror", os.path.join(DESKTOP, "moon-mirror", "lib")),
+    ("yutupad", "YUTU_PAD_LIB", "/usr/local/lib/yutu-pad", os.path.join(SYSTEM_LIB, "yutu-pad")),
+    ("quickmoon", "QUICKMOON_LIB", "/usr/local/lib/quickmoon", os.path.join(DESKTOP, "quick-moon", "lib")),
+)
+for package, name, *folders in PLACES:
+    for folder in [os.environ.get(name)] + folders:
+        if folder and os.path.isfile(os.path.join(folder, package, "__init__.py")):
+            sys.path.append(os.path.abspath(folder))
+            break
+
+from moonterrace.proto import main  # noqa: E402
+
+sys.exit(main())

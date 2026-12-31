@@ -1,0 +1,72 @@
+{
+  "name": "Shishi 石狮",
+  "colors": {
+    "background": "#26231F",
+    "surface": "#3B4740",
+    "text": "#F1ECDF",
+    "muted": "#B9B6AA",
+    "accent": "#E6D9B8",
+    "accent2": "#9CCBB0",
+    "accent3": "#C9A24A",
+    "urgent": "#C2453A"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "gaze-lion",
+    "animate": false,
+    "fps": 20,
+    "speed": 1.0,
+    "live_scale": 0.5,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "lattice",
+    "height": 32,
+    "opacity": 0.9,
+    "left": [
+      "yutu",
+      "workspaces"
+    ],
+    "center": [
+      "clock",
+      "moonphase"
+    ],
+    "right": [
+      "power",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "tea",
+    "glow": 0.4,
+    "motion": "hover"
+  },
+  "windows": {
+    "gaps_in": 6,
+    "gaps_out": 14,
+    "border_size": 2,
+    "rounding": 10,
+    "rounding_power": 2.5,
+    "border_colors": [
+      "#C9A24A",
+      "#9CCBB0",
+      "#C9A24A"
+    ],
+    "border_angle": 90,
+    "inactive_border": "#B9B6AA33",
+    "inactive_opacity": 0.97,
+    "blur": true,
+    "blur_size": 5,
+    "blur_passes": 2,
+    "blur_vibrancy": 0.15,
+    "shadow": true,
+    "shadow_range": 14,
+    "shadow_color": "#0E0C0ACC"
+  },
+  "animations": {
+    "style": "calm",
+    "speed": 1.0
+  },
+  "version": 2
+}

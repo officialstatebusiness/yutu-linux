@@ -1,0 +1,15 @@
+# Yutu: when a game pad is plugged in, start the game menu's service, hidden, so that the pad's Home button works.
+# Deleting this file undoes it; SUPER + H still starts the menu.
+#
+# It asks the user manager (SYSTEMD_USER_WANTS), which starts nothing outside a running desktop: the service has
+# ConditionEnvironment=WAYLAND_DISPLAY. A pad that is already plugged in at login is picked up by the session start.
+# One pad makes several files and starts the service once: starting a running service does nothing.
+# After 60-input-id.rules, which sets ID_INPUT_JOYSTICK, and before 99-systemd.rules, which reads the tag.
+ACTION!="add", GOTO="yutu_pad_end"
+SUBSYSTEM!="input", GOTO="yutu_pad_end"
+KERNEL!="event*", GOTO="yutu_pad_end"
+ENV{ID_INPUT_JOYSTICK}!="1", GOTO="yutu_pad_end"
+# The store client's virtual pad only copies a real pad's presses (yutupad/keys.py IGNORED_PADS).
+ATTRS{id/vendor}=="28de", ATTRS{id/product}=="11ff", GOTO="yutu_pad_end"
+TAG+="systemd", ENV{SYSTEMD_USER_WANTS}+="yutu-terrace.service"
+LABEL="yutu_pad_end"

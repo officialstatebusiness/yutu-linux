@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""yutu-emoji - pick an emoji or symbol by name and copy it.
+
+    yutu-emoji            open the picker (type to search: "moon", "rabbit", "tea", "heart"...)
+    yutu-emoji --list     print the whole list, one "CHAR  name" a line
+    yutu-emoji WORDS      print the first few matches for WORDS (no window)
+
+The picked character is copied to the clipboard and a notification says which; paste it anywhere with
+Ctrl+V. The ones picked before come first next time (~/.local/state/yutu/emoji-recent, at most 40).
+
+Off by default: no key runs it until the owner gives it one (docs/ROADMAP.md "Extra features",
+stage A, item 8). Names come from Python's own character tables, so there is no list to download or keep up
+to date; the emoji font is on the image already. Tools: fuzzel (the launcher, in its list mode), wl-copy, notify-send.
+Cost: nothing runs until it is called; one picker window, then it exits (wl-copy keeps the clipboard until the
+next copy, as Wayland clipboards do).
+"""
+import os
+import subprocess
+import sys
+import unicodedata
+
+# Blocks with emoji and the symbols people reach for. (start, end) inclusive.
+RANGES = ((0x2190, 0x21FF), (0x2300, 0x23FF), (0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x3030, 0x303D),
+          (0x1F000, 0x1F02F), (0x1F0A0, 0x1F0FF), (0x1F300, 0x1F5FF), (0x1F600, 0x1F64F), (0x1F680, 0x1F6FF),
+          (0x1F900, 0x1F9FF), (0x1FA70, 0x1FAFF))
+RECENT_MAX = 40
+
+
+def entries():
+    """[(char, name)] for every named character in RANGES, in table order."""
+    out = []
+    for lo, hi in RANGES:
+        for cp in range(lo, hi + 1):
+            ch = chr(cp)
+            name = unicodedata.name(ch, "")
+            if name and unicodedata.category(ch) in ("So", "Sm", "Sk", "Pd", "Po"):
+                out.append((ch, name.lower()))
+    return out
+
+
+def search(items, words):
+    """Items whose name has every word in `words`; whole-word hits first."""
+    words = [w.lower() for w in words if w]
+    hits = [it for it in items if all(w in it[1] for w in words)]
+    return sorted(hits, key=lambda it: (not all(w in it[1].split() for w in words), len(it[1])))
+
+
+def state_file(environ=os.environ):
+    base = environ.get("XDG_STATE_HOME") or os.path.join(environ.get("HOME", "/tmp"), ".local", "state")
+    return os.path.join(base, "yutu", "emoji-recent")
+
+
+def read_recent(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [line.rstrip("\n") for line in f if line.strip()][:RECENT_MAX]
+    except OSError:
+        return []
+
+
+def remember(path, ch):
+    recent = [ch] + [c for c in read_recent(path) if c != ch]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(recent[:RECENT_MAX]) + "\n")
+    os.replace(tmp, path)
+
+
+def menu_lines(items, recent):
+    """Recent ones first, then the rest; each line 'CHAR  name'."""
+    names = dict(items)
+    first = [(c, names[c]) for c in recent if c in names]
+    seen = {c for c, _ in first}
+    return ["%s  %s" % it for it in first + [it for it in items if it[0] not in seen]]
+
+
+def picked_char(line):
+    line = line.strip()
+    return line.split("  ", 1)[0] if line else ""
+
+
+def pick(run=subprocess.run, environ=os.environ):
+    items = entries()
+    path = state_file(environ)
+    text = "\n".join(menu_lines(items, read_recent(path))) + "\n"
+    try:
+        r = run(["fuzzel", "--dmenu", "--prompt", "emoji  ", "--width", "48"], input=text,
+                capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.stderr.write("yutu-emoji: the launcher (fuzzel) is not installed\n")
+        return 1
+    ch = picked_char(r.stdout) if r.returncode == 0 else ""
+    if not ch:
+        return 0                                    # Esc: nothing picked, nothing said
+    try:
+        run(["wl-copy", "--", ch], check=True)
+    except (OSError, subprocess.CalledProcessError):
+        sys.stderr.write("yutu-emoji: could not copy %s to the clipboard\n" % ch)
+        return 1
+    remember(path, ch)
+    try:
+        run(["notify-send", "-a", "Yutu", "-t", "2500", "Copied %s" % ch, "Paste it with Ctrl+V"])
+    except OSError:
+        pass
+    return 0
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if argv[:1] == ["--list"]:
+        for ch, name in entries():
+            print("%s  %s" % (ch, name))
+        return 0
+    if argv:
+        hits = search(entries(), argv)[:10]
+        for ch, name in hits:
+            print("%s  %s" % (ch, name))
+        return 0 if hits else 1
+    return pick()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

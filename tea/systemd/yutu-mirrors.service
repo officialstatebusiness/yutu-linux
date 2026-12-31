@@ -1,0 +1,23 @@
+# Yutu OS - refresh /etc/pacman.d/mirrorlist safely (tea/bin/yutu-mirrors). Started by yutu-mirrors.timer.
+[Unit]
+Description=Fresh package download list
+Wants=network-online.target
+After=network-online.target
+# Not on the live medium: it has its own list and nothing to keep.
+ConditionPathExists=!/run/archiso
+# Trying the servers downloads a few megabytes: not on battery.
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/yutu-mirrors
+Nice=19
+IOSchedulingClass=idle
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/pacman.d
+# reflector keeps the mirror status it downloaded in its cache folder (home folders are hidden above).
+CacheDirectory=yutu-mirrors
+Environment=XDG_CACHE_HOME=/var/cache/yutu-mirrors

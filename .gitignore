@@ -1,0 +1,7 @@
+# Built images and leftovers stay out
+out/
+*.iso
+.DS_Store
+._*
+__pycache__/
+*.pyc

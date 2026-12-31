@@ -1,0 +1,21 @@
+# Yutu login screen settings (read by /usr/local/bin/yutu-greeter). Every line is optional;
+# delete this file to get the defaults. A broken file also gives the defaults, never a blank screen.
+
+[look]
+# Colours: a CSS file of @define-color lines laid over the shipped Full Moon colours
+# (/usr/local/share/yutu-greeter/full-moon-colors.css lists the names). Missing file = Full Moon.
+# A copy of a person's ~/.config/gtk-4.0/gtk.css (made by the Appearance app) already works here.
+colors = "/etc/greetd/yutu-greeter-colors.css"
+# A still picture behind the login, e.g. "/usr/share/backgrounds/yutu/full-moon-karst.png".
+# Empty = the Full Moon night sky drawn in the look's colours (sharp on every screen, nothing moving).
+wallpaper = ""
+
+[clock]
+# "24h" (21:05) matches the bar and the lock screen. "12h" shows 9:05 PM.
+# "auto" follows the language setting (12-hour with AM/PM for US English).
+format = "24h"
+
+[session]
+# Session picked when nobody has logged in yet: a file name in /usr/share/wayland-sessions
+# without ".desktop". "hyprland" is the Full Moon desktop, "yutu-moon-gate" the game screen.
+default = "hyprland"

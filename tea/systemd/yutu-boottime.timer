@@ -1,0 +1,9 @@
+# Yutu OS - two minutes after each start, add its start-up time to /var/log/yutu-boottime.log.
+[Unit]
+Description=Yutu start-up time history
+
+[Timer]
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

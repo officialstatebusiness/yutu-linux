@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Hidden: the small window of the same VPN code tool.
+Type=Application
+Name=Software Token (small)
+Exec=stoken-gui --small
+NoDisplay=true

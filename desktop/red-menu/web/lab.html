@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Camera tracking</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="yutu-token" content="__YUTU_TOKEN__">
+<link rel="stylesheet" href="css/lab.css">
+</head>
+<body>
+<header>
+  <h1>Camera tracking</h1>
+  <label>Look to point
+    <select id="look"><option value="off">Off</option><option value="head">Head</option><option value="eyes">Eyes</option></select>
+  </label>
+  <button type="button" id="calhand">Calibrate pointer</button>
+  <button type="button" id="calquick">Quick calibrate (10 s)</button>
+  <button type="button" id="calibrate">Calibrate eyes or head</button>
+  <button type="button" id="forget">Forget calibration</button>
+  <label><input type="checkbox" id="voice"> Voice</label>
+  <a href="./">Back to the menu</a>
+</header>
+<div id="options">
+  <label><input type="checkbox" data-pref="big-reach"> Bigger hit area for hands</label>
+  <label><input type="checkbox" data-pref="camera-rest"> Rest the camera after 3 minutes with nobody</label>
+  <label><input type="checkbox" data-pref="camera-60"> Ask the camera for 60 pictures a second</label>
+  <label><input type="checkbox" data-pref="use-timed"> Use the faster of graphics chip or processor</label>
+  <button type="button" id="timeit">Time graphics chip against processor</button>
+</div>
+<button type="button" id="start" hidden></button>
+<main>
+  <canvas id="view" width="640" height="480" aria-label="What the camera sees"></canvas>
+  <section>
+    <p id="light">Hand not seen</p>
+    <p id="big">Starting the camera…</p>
+    <dl id="facts"></dl>
+    <ol id="events" aria-label="What happened"></ol>
+  </section>
+</main>
+<nav id="targets" aria-label="Practice targets">
+  <button type="button">1</button><button type="button">2</button><button type="button">3</button>
+  <button type="button">4</button><button type="button">5</button><button type="button">6</button>
+</nav>
+<div id="calib" hidden><p></p><i></i></div>
+<script src="js/data.js"></script>
+<script src="js/api.js"></script>
+<script src="js/gestures.js"></script>
+<script src="js/skeleton.js"></script>
+<script src="js/learn.js"></script>
+<script src="js/face.js"></script>
+<script src="js/kristal.js"></script>
+<script src="js/senses.js"></script>
+<script src="js/bench.js"></script>
+<script src="js/lab.js"></script>
+</body>
+</html>

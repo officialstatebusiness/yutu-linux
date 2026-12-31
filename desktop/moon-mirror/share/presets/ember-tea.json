@@ -1,0 +1,55 @@
+{
+  "name": "Ember Tea",
+  "colors": {
+    "background": "#140C07",
+    "surface": "#5A3418",
+    "text": "#FBEFE2",
+    "muted": "#C9B29B",
+    "accent": "#D9A15A",
+    "accent2": "#B87333",
+    "accent3": "#F2C14E",
+    "urgent": "#B23A33"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "karst-aurora",
+    "fps": 30,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "floating",
+    "position": "left",
+    "height": 44,
+    "left": [
+      "yutu",
+      "workspaces"
+    ],
+    "center": [],
+    "right": [
+      "clock",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "numbers"
+  },
+  "windows": {
+    "rounding": 10,
+    "border_size": 2,
+    "border_colors": [
+      "#B87333",
+      "#F2C14E"
+    ],
+    "border_spin": true,
+    "inactive_border": "#C9CED633",
+    "shadow": true,
+    "shadow_range": 10,
+    "shadow_color": "#0E1420CC"
+  },
+  "animations": {
+    "style": "dramatic",
+    "speed": 1.5
+  },
+  "version": 1
+}

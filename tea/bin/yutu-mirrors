@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# yutu-mirrors - keep the package download list (/etc/pacman.d/mirrorlist) fresh and fast, safely.
+#
+# Run weekly by yutu-mirrors.timer, or by hand: sudo yutu-mirrors
+# It asks reflector for up-to-date servers, tries them from this computer and keeps the fastest. The new list is
+# written to a temporary file first and only replaces the old one when it holds at least YUTU_MIRRORS_MIN servers,
+# so a run with no network (or a mirror status outage) never leaves an empty list behind. The old list is kept as
+# mirrorlist.yutu-old.
+#
+# To keep a list of your own: sudo touch /etc/yutu/mirrors-manual  (yutu-mirrors then does nothing).
+set -u
+
+LIST=${YUTU_MIRRORLIST:-/etc/pacman.d/mirrorlist}
+MANUAL=${YUTU_MIRRORS_MANUAL:-/etc/yutu/mirrors-manual}
+MIN=${YUTU_MIRRORS_MIN:-3}
+REFLECTOR=${YUTU_REFLECTOR:-reflector}
+
+say() { printf 'yutu-mirrors: %s\n' "$*"; }
+
+case "${1:-}" in
+    "") ;;
+    -h|--help)
+        echo "yutu-mirrors - keep the package download list fresh and fast, safely."
+        echo
+        echo "  sudo yutu-mirrors   replace $LIST with the fastest up-to-date servers"
+        echo "                      (run weekly by yutu-mirrors.timer)"
+        echo
+        echo "The new list replaces the old one only when it holds at least $MIN servers; the old one is"
+        echo "kept as $LIST.yutu-old. To keep a list of your own: sudo touch $MANUAL"
+        exit 0 ;;
+    *)
+        say "unknown option: $1 (see: yutu-mirrors --help)" >&2
+        exit 2 ;;
+esac
+
+if [[ -e "$MANUAL" ]]; then
+    say "you keep your own list ($MANUAL exists); nothing changed."
+    exit 0
+fi
+if ! command -v "$REFLECTOR" >/dev/null 2>&1; then
+    say "reflector is not installed; nothing changed. Install it with: sudo pacman -S reflector"
+    exit 0
+fi
+dir=$(dirname -- "$LIST")
+if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+    say "cannot write to $dir (run as root); nothing changed."
+    exit 1
+fi
+
+# In the same folder, so the final move is one atomic rename.
+tmp=$(mktemp "$dir/.mirrorlist.yutu.XXXXXX") || { say "cannot make a temporary file in $dir"; exit 1; }
+trap 'rm -f -- "$tmp"' EXIT
+
+# https only; synced in the last 12 hours; the 30 best by the mirror status score; then the 10 fastest from here.
+if ! "$REFLECTOR" --protocol https --age 12 --score 30 --fastest 10 --sort rate --save "$tmp"; then
+    say "could not get a fresh list (no network?); the old one is kept."
+    exit 1
+fi
+count=$(grep -c '^[[:space:]]*Server[[:space:]]*=[[:space:]]*https://' "$tmp" || true)
+if (( count < MIN )); then
+    say "the fresh list has only $count servers (need $MIN); the old one is kept."
+    exit 1
+fi
+
+# The old list is kept first; if it cannot be, nothing is replaced (a full disk must not cost the list).
+if [[ -f "$LIST" ]] && ! cp -p -- "$LIST" "$LIST.yutu-old"; then
+    say "could not keep a copy of the old list (disk full?); nothing changed."
+    exit 1
+fi
+chmod 644 -- "$tmp"
+if ! mv -f -- "$tmp" "$LIST"; then
+    say "could not put the fresh list in place; the old one is kept."
+    exit 1
+fi
+trap - EXIT
+say "download list updated: $count servers (the old list is $LIST.yutu-old)."

@@ -1,0 +1,32 @@
+/* Resume button, the Play log panel, saved pictures and the screensaver (js/resume.js, shots.js, saver.js). */
+.round.resume small { max-width: calc(var(--u) * 180); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.round.resume[hidden] { display: none; }
+#playdock { position: fixed; z-index: 9; left: 50%; transform: translateX(-50%); bottom: calc(var(--u) * 80); display: flex; gap: calc(var(--u) * 12); }
+#playdock:empty { display: none; }
+#playpanel { position: fixed; inset: 0; z-index: 120; display: flex; align-items: center; justify-content: center; background: rgba(4, 0, 2, .72); }
+#playpanel[hidden] { display: none; }
+#playpanel .pbox { width: min(92vw, calc(var(--u) * 1100)); max-height: 92vh; overflow: auto; box-sizing: border-box; padding: calc(var(--u) * 28) calc(var(--u) * 40);
+  background: #16030a; color: #ffe9ea; border: 1px solid #ff2430; border-radius: calc(var(--u) * 18); font-size: max(13px, calc(var(--u) * 22)); }
+#playpanel h2 { margin: 0 0 calc(var(--u) * 12); }
+#playpanel p { margin: calc(var(--u) * 8) 0; }
+#playpanel p.lead { font-size: 1.15em; }
+#playpanel p.fine { font-size: .78em; opacity: .75; }
+#playpanel button { font: inherit; color: inherit; background: #2a0710; border: 2px solid #5a101a; border-radius: calc(var(--u) * 10); cursor: pointer; }
+#playpanel button.on, #playpanel button:hover { border-color: #fff; background: #b3000f; }
+#playpanel button.pline { display: block; width: 100%; text-align: left; margin-top: calc(var(--u) * 8); padding: calc(var(--u) * 9) calc(var(--u) * 18); }
+#playpanel .pgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: calc(var(--u) * 12); }
+#playpanel .pthumb { padding: calc(var(--u) * 6); }
+#playpanel .pthumb img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+#playpanel .pthumb span { display: block; font-size: .7em; margin-top: calc(var(--u) * 4); }
+#playpanel img.pfull { display: block; width: 100%; max-height: 66vh; object-fit: contain; }
+#playpanel .pbar { display: flex; gap: calc(var(--u) * 12); }
+#playpanel .pbar button.pline { text-align: center; }
+#playnote { position: fixed; z-index: 190; left: 50%; top: calc(var(--u) * 30); transform: translateX(-50%); max-width: 80vw; padding: calc(var(--u) * 12) calc(var(--u) * 26);
+  background: #16030a; color: #ffe9ea; border: 1px solid #ff2430; border-radius: calc(var(--u) * 12); font-size: max(13px, calc(var(--u) * 21)); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .3s; }
+#playnote.open { opacity: 1; visibility: visible; }
+#saver { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+#rest.space { justify-content: flex-start; padding-top: 5vh; text-shadow: 0 0 14px #000, 0 0 3px #000; }
+#rest.space b { font-size: calc(var(--u) * 110); }
+#rest.space p { position: absolute; left: 0; right: 0; bottom: 3vh; margin: 0; opacity: .55; }
+/* two more buttons in the dock: keep the helper's speech bubble above it on narrow screens */
+body:not(.office) #guide .bubble { margin-bottom: calc(var(--u) * 150); }

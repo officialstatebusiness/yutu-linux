@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""yutu-box - a separate box for apps from other systems (Linux and Windows), that can be removed whole.
+
+    yutu-box status                 what the box holds, its switches and the space it takes
+    yutu-box space                  the room needed and the room left, before anything is downloaded
+    yutu-box on                     set the box up (downloads the box's system once; asks nothing else)
+    yutu-box run PROGRAM [ARGS]     run a Linux program inside the box
+    yutu-box windows FILE.exe [ARGS]  run a Windows program inside the box (its Windows layer runs in the box too)
+    yutu-box set internet|home-network|microphone|camera on|off
+    yutu-box remove [--shared-too]  delete the box, its system and everything in it; says how much came back.
+                                    The shared folder stays unless --shared-too.
+
+What the box can reach (COO's rules, 28 Dec 2026), each with a test in tea/tests/test_yutu_box.py:
+- one shared folder: ~/Shared with other systems, seen inside as ~/Shared. Not the home folder, not the disks.
+- no admin rights inside: a plain user, every special right dropped, no way to gain more.
+- no saved passwords or keys: no keyring, no session bus, no key agents, none of the person's settings.
+- internet: asked the first time a program opens, in plain words; one switch after that. Never this computer's own
+  services or the home network unless "home-network" is switched on. Microphone and camera: off until switched on. Sound comes with the microphone
+  switch (the sound connection also carries the microphone, so they cannot be split).
+- the screen: its own nested display in one window (cage), never the desktop's own connection, so box programs
+  cannot see other windows or the keys typed into them. No X11 connection to the desktop at all.
+Games keep their own way (the game launcher); this box is for everything else. Labels say what may not work.
+
+Off by default: nothing is downloaded until `yutu-box on`. NOT YET RUN ON LINUX (written 28 Dec 2026).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+NAME = "Box for other systems"
+IMAGE = "localhost/yutu-box:1"
+# The box's system: Arch's own base image, maintained by Arch (source passed by the COO before any download), with
+# the Windows layer added from Arch's own package source while it is set up.
+# Pinned to one exact build, not the moving "base" tag: podman refuses an image whose digest differs, and cmd_on checks
+# it again after the pull. Tag base-20261227.0.654923, pushed 27 Dec 2026 (hub.docker.com archlinux/archlinux tags).
+BASE_DIGEST = "sha256:bd371c09f3bdac91bf47ce7dc375fd5fb4e58e6805dc00f535412ad15ae09d9b"
+BASE_IMAGE = "docker.io/archlinux/archlinux@" + BASE_DIGEST
+SETUP_STEPS = (
+    "sed -i '/^#\\[multilib\\]/,+1 s/^#//' /etc/pacman.conf",
+    "pacman -Syu --noconfirm --needed wine",
+    "useradd -m -u 1000 -s /bin/bash box",
+    "pacman -S --noconfirm --needed iproute2 util-linux",
+    "pacman -Scc --noconfirm",
+)
+NEED_MB = 2200                         # system + Windows layer, measured on the test machine first (estimate until then)
+# internet None = not asked yet: the first program asks in plain words. "home-network" lets the box reach this
+# computer's own services and the home network; off.
+SWITCHES = {"internet": None, "home-network": False, "microphone": False, "camera": False}
+# Kept out of the box unless "home-network" is on: the home network, this computer through the network helper, and
+# link-local addresses, except the helper's name-lookup address (allowed by a narrower route).
+PRIVATE_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7")
+DNS_FORWARD = "169.254.1.1"           # the network helper's name-lookup address in podman 5 (checked in the VM run)
+NESTED = "YUTU_BOX_NESTED"
+SHARED_NAME = "Shared with other systems"
+INSIDE_HOME = "/home/box"
+
+
+def data_home(env):
+    home = env.get("HOME") or os.path.expanduser("~")
+    return env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+
+
+def box_dir(env):
+    return os.path.join(data_home(env), "yutu", "box")
+
+
+def shared_dir(env):
+    return os.path.join(env.get("HOME") or os.path.expanduser("~"), SHARED_NAME)
+
+
+def switches_path(env):
+    return os.path.join(box_dir(env), "switches.json")
+
+
+def switches(env):
+    out = dict(SWITCHES)
+    try:
+        with open(switches_path(env), encoding="utf-8") as fh:
+            data = json.load(fh)
+        for k in SWITCHES:
+            if isinstance(data.get(k), bool) or (k == "internet" and data.get(k) is None):
+                out[k] = data[k]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+def set_switch(env, name, on):
+    if name not in SWITCHES:
+        raise KeyError(name)
+    data = switches(env)
+    data[name] = bool(on)
+    os.makedirs(box_dir(env), exist_ok=True)
+    with open(switches_path(env), "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    return data
+
+
+def guard_script(sw):
+    """Runs first inside the box as its own (unprivileged) root: shuts the home network out of the box's routes, then
+    becomes the plain user with every right gone, so the program cannot put the routes back."""
+    lines = ["set -e"]
+    if sw.get("internet") and not sw.get("home-network"):
+        lines.append("ip route add %s/32 dev $(ip -o route show default | awk '{print $5; exit}')" % DNS_FORWARD)
+        for net in PRIVATE_NETS:
+            lines.append("ip %sroute add prohibit %s" % ("-6 " if ":" in net else "", net))
+    lines.append('exec setpriv --reuid=1000 --regid=1000 --init-groups --inh-caps=-all --bounding-set=-all '
+                 '--no-new-privs -- "$@"')
+    return "; ".join(lines)
+
+
+def network_argv(sw):
+    if not sw.get("internet"):
+        return ["--network", "none"]
+    if sw.get("home-network"):
+        return ["--network", "pasta"]
+    return ["--network", "pasta:--no-map-gw"]    # no way back to this computer's own services through the gateway
+
+
+def run_argv(env, program, sw=None, windows=False, devices=None):
+    """The podman command for one program in the box. Pure: tests read it flag by flag.
+
+    Screen: only inside the nested display (env[NESTED] set by `yutu-box _inner`, which the nested window runs): the
+    box gets that display's own connection, never the desktop's, so its programs cannot see other windows or the keys
+    typed into them. Without it, nothing to draw on."""
+    sw = switches(env) if sw is None else sw
+    rt = env.get("XDG_RUNTIME_DIR", "")
+    argv = ["podman", "run", "--rm", "-i",
+            "--user", "0:0", "--userns", "keep-id:uid=1000,gid=1000",
+            "--cap-drop", "ALL", "--cap-add", "NET_ADMIN,SETUID,SETGID,SETPCAP",
+            "--security-opt", "no-new-privileges",
+            "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/run",
+            "--env-host=false", "--hostname", "box",
+            "-v", "%s:%s:rw" % (os.path.join(box_dir(env), "home"), INSIDE_HOME),
+            "-v", "%s:%s/Shared:rw" % (shared_dir(env), INSIDE_HOME),
+            "-e", "HOME=" + INSIDE_HOME, "-e", "LANG=" + env.get("LANG", "C.UTF-8")]
+    argv += network_argv(sw)
+    if env.get(NESTED) == "1":
+        wl = env.get("WAYLAND_DISPLAY", "")
+        if rt and wl and os.path.basename(wl) == wl:
+            argv += ["-v", "%s/%s:/run/box/%s" % (rt, wl, wl), "-e", "WAYLAND_DISPLAY=" + wl,
+                     "-e", "XDG_RUNTIME_DIR=/run/box"]
+        disp = env.get("DISPLAY", "")
+        if disp.startswith(":") and disp[1:].isdigit():          # the nested display's own X server, one socket
+            sock = "/tmp/.X11-unix/X" + disp[1:]
+            argv += ["-v", "%s:%s:ro" % (sock, sock), "-e", "DISPLAY=" + disp]
+    if sw["microphone"] and rt:
+        argv += ["-v", "%s/pulse/native:/run/box/pulse" % rt, "-e", "PULSE_SERVER=unix:/run/box/pulse"]
+    for dev in (devices if devices is not None else _devices()):
+        if dev.startswith("/dev/video"):
+            if sw["camera"]:
+                argv += ["--device", dev]
+        elif dev.startswith("/dev/dri"):
+            argv += ["--device", dev]                  # the graphics chip, for drawing
+    if windows:
+        argv += ["-e", "WINEPREFIX=%s/.wine" % INSIDE_HOME, "-e", "WINEDEBUG=-all"]
+    argv += [IMAGE, "sh", "-c", guard_script(sw), "box"]
+    argv += (["wine"] if windows else []) + list(program)
+    return argv
+
+
+def nested_argv(this_file, python, windows, program):
+    """The nested window: a separate small display (cage) that shows only the box's program, inside one window on
+    the desktop. It runs `yutu-box _inner`, which starts the box with that display's connection."""
+    return ["cage", "--", python, "-I", this_file, "_inner", "windows" if windows else "linux"] + list(program)
+
+
+ASK_TEXT = ("A program in the box wants to use the internet. Either way it cannot reach this computer's own services "
+            "or your home network. Let programs in the box use the internet?")
+
+
+def ask_internet(env, ask=None, tty=None):
+    """True/False from the person; None when there was no answer (ask again next time)."""
+    if ask is not None:
+        return ask(ASK_TEXT)
+    if tty if tty is not None else sys.stdin.isatty():
+        try:
+            return input(ASK_TEXT + " [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return None
+    if not shutil.which("notify-send"):
+        return None
+    try:
+        r = subprocess.run(["notify-send", "-a", NAME, "--wait", "-A", "yes=Allow internet", "-A", "no=No internet",
+                            NAME, ASK_TEXT], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {"yes": True, "no": False}.get(r.stdout.strip())
+
+
+def settle_internet(env, ask=None):
+    """Asks once, remembers a clear answer. Returns the switches to use now (no answer = no internet this time)."""
+    sw = switches(env)
+    if sw["internet"] is None:
+        answer = ask_internet(env, ask)
+        if answer is not None:
+            sw = set_switch(env, "internet", answer)
+        else:
+            sw = dict(sw, internet=False)
+    return sw
+
+
+def _devices():
+    out = []
+    for d in ("/dev/dri",):
+        if os.path.isdir(d):
+            out.append(d)
+    if os.path.isdir("/dev"):
+        out += sorted("/dev/" + n for n in os.listdir("/dev") if n.startswith("video"))
+    return out
+
+
+def windows_prefix_steps():
+    """After the Windows layer first makes its folder: drop drive Z: (the whole disk inside the box) so Windows
+    programs see only C: and the shared folder (S:)."""
+    return ["wineboot -i", "rm -f %s/.wine/dosdevices/z:" % INSIDE_HOME,
+            "ln -sfn %s/Shared %s/.wine/dosdevices/s:" % (INSIDE_HOME, INSIDE_HOME)]
+
+
+def space(env, statvfs=os.statvfs):
+    st = statvfs(data_home(env) if os.path.isdir(data_home(env)) else "/")
+    free_mb = st.f_bavail * st.f_frsize // (1024 * 1024)
+    return {"need_mb": NEED_MB, "free_mb": free_mb, "enough": free_mb >= NEED_MB + 2048}
+
+
+def folder_mb(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total // (1024 * 1024)
+
+
+def remove_plan(env, shared_too=False):
+    """What `remove` deletes: argument lists and folders. The shared folder only when asked."""
+    steps = [["podman", "rmi", "--force", IMAGE], ["podman", "rmi", "--force", BASE_IMAGE]]
+    folders = [box_dir(env)] + ([shared_dir(env)] if shared_too else [])
+    return steps, folders
+
+
+def _call(argv, **kw):
+    try:
+        return subprocess.run(argv, **kw).returncode
+    except OSError:
+        return 127
+
+
+def cmd_on(env):
+    if not shutil.which("podman"):
+        print("The box program is not installed on this computer.")
+        return 1
+    sp = space(env)
+    print("The box needs about %d MB; %d MB are free." % (sp["need_mb"], sp["free_mb"]))
+    if not sp["enough"]:
+        print("Not enough room: free some space first.")
+        return 1
+    os.makedirs(os.path.join(box_dir(env), "home"), exist_ok=True)
+    os.makedirs(shared_dir(env), exist_ok=True)
+    empty = os.path.join(box_dir(env), "build")            # nothing of the person's is sent to the build
+    os.makedirs(empty, exist_ok=True)
+    script = " && ".join(SETUP_STEPS)
+    if _call(["podman", "build", "--pull=missing", "-t", IMAGE, "-f", "-", empty],
+             input=("FROM %s\nRUN %s\n" % (BASE_IMAGE, script)).encode()) != 0:
+        print("The box could not be set up.")
+        return 1
+    if not base_matches():
+        print("The box's system did not match its checksum; it was not kept.")
+        _call(["podman", "rmi", "--force", IMAGE, BASE_IMAGE], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return 1
+    _call(run_argv(env, ["sh", "-c", " && ".join(windows_prefix_steps())], sw=dict(switches(env), internet=False)))
+    print("The box is ready. Shared folder: ~/%s" % SHARED_NAME)
+    return 0
+
+
+def base_matches(run=subprocess.run):
+    """The pulled system's digest, read back from podman, is the pinned one."""
+    try:
+        r = run(["podman", "image", "inspect", "--format", "{{.Digest}}", BASE_IMAGE], capture_output=True, text=True)
+    except OSError:
+        return False
+    return r.returncode == 0 and r.stdout.strip() == BASE_DIGEST
+
+
+def cmd_status(env):
+    sw = switches(env)
+    there = os.path.isdir(box_dir(env))
+    print("%s: %s" % (NAME, "set up" if there else "not set up"))
+    word = {True: "on", False: "off", None: "asks the first time"}
+    print("  internet %s; home network and this computer's services %s; microphone and sound %s; camera %s" % tuple(
+        word[sw[k]] for k in ("internet", "home-network", "microphone", "camera")))
+    if there:
+        print("  its files take %d MB (plus its system)" % folder_mb(box_dir(env)))
+    print("  Windows programs: some work, some do not. Games: use the game launcher instead.")
+    return 0
+
+
+def cmd_remove(env, shared_too):
+    before = folder_mb(box_dir(env)) if os.path.isdir(box_dir(env)) else 0
+    steps, folders = remove_plan(env, shared_too)
+    if shutil.which("podman"):
+        for argv in steps:
+            _call(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for f in folders:
+        if os.path.isdir(f):
+            shutil.rmtree(f, ignore_errors=True)
+    print("The box is removed; about %d MB of its files came back, plus its system." % before)
+    if not shared_too:
+        print("Your shared folder ~/%s is kept." % SHARED_NAME)
+    return 0
+
+
+def main(argv=None, env=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    env = dict(os.environ if env is None else env)
+    word = argv[0] if argv else "status"
+    rest = argv[1:]
+    if word in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if word == "status":
+        return cmd_status(env)
+    if word == "space":
+        sp = space(env)
+        print("needs about %d MB; %d MB free; %s" % (sp["need_mb"], sp["free_mb"], "enough" if sp["enough"] else "NOT enough"))
+        return 0
+    if word == "on":
+        return cmd_on(env)
+    if word == "set" and len(rest) == 2 and rest[0] in SWITCHES and rest[1] in ("on", "off"):
+        set_switch(env, rest[0], rest[1] == "on")
+        return cmd_status(env)
+    if word in ("run", "windows") and rest:
+        if not os.path.isdir(box_dir(env)):
+            print("The box is not set up yet: yutu-box on")
+            return 1
+        if not shutil.which("cage"):
+            print("The box's window program is not installed on this computer.")
+            return 1
+        return _call(nested_argv(os.path.realpath(__file__), sys.executable, word == "windows", rest))
+    if word == "_inner" and len(rest) >= 2 and rest[0] in ("linux", "windows"):
+        env[NESTED] = "1"
+        return _call(run_argv(env, rest[1:], sw=settle_internet(env), windows=(rest[0] == "windows")))
+    if word == "remove":
+        return cmd_remove(env, "--shared-too" in rest)
+    sys.stderr.write("usage: yutu-box status|space|on|run PROGRAM|windows FILE.exe|set NAME on|off|remove\n")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

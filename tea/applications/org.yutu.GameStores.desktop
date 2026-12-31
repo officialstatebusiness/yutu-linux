@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Game stores
+GenericName=Add more game stores
+Comment=Add one game launcher for three more game stores, next to the game store app, in one click
+Exec=yutu-stores window
+Icon=applications-games
+Terminal=false
+Categories=Game;Settings;
+Keywords=games;store;stores;library;launcher;setup;
+StartupNotify=true
+StartupWMClass=org.yutu.GameStores

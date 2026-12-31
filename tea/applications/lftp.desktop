@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Hidden: a file-transfer tool that only runs inside a terminal.
+Type=Application
+Name=lftp
+Exec=lftp
+NoDisplay=true

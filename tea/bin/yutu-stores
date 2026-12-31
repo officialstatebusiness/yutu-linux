@@ -1,0 +1,1186 @@
+#!/usr/bin/env python3
+"""yutu-stores: set up three more game stores next to the game store app.
+
+The game store app comes with Yutu once it is installed on a drive (desktop/full-moon/packages.txt,
+Arch multilib package); the live USB leaves it out to stay small. The other stores have no Linux
+app of their own, so Yutu uses the free open-source game launcher (GPL-3.0; its app id is LAUNCHER
+below) that talks to three of them and runs Windows games with the compatibility layer or Wine.
+The launcher is not in the Arch repos (Dec 2026: AUR or Flathub only), so Yutu installs the Flathub
+build, which the launcher's own team verifies and which updates itself through 'flatpak update'
+(or 'yutu-stores update').
+
+  yutu-stores               what is set up (same as 'status'); changes nothing
+  yutu-stores setup         add Flathub for this user and install the launcher,
+                            its MangoHud and gamescope parts, and the compatibility
+                            tool manager (for Windows games). Asks first.
+  yutu-stores update        update them (also fetches the NVIDIA part that must
+                            match the system driver after a driver update)
+  yutu-stores remove        uninstall what setup installed. Games and saves
+                            in the Games folder are kept.
+  yutu-stores window        the same in a small window (what the app menu opens):
+                            big buttons, progress shown in the window, no terminal.
+                            Works with a game pad too.
+  Options: --yes (no question), --dry-run (only print), --no-tool-manager
+
+Everything is per user (flatpak --user): no admin password, nothing outside your
+home folder changes, and 'remove' undoes it. You sign in to each store yourself
+inside the launcher; Yutu never sees or stores a password.
+
+Exit codes: 0 ok, 1 error or something missing, 2 bad usage.
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+VERSION = "0.1.0"
+PROG = "yutu-stores"
+
+# Flathub's own remote file (https://flathub.org/setup, checked 16 Dec 2026). It carries
+# Flathub's signing key, so every download is checked by flatpak. Arch's flatpak package
+# (1.18.6, extra) already lists Flathub for the system installation
+# (/usr/share/flatpak/remotes.d/flathub.flatpakrepo); we add the same remote for the user
+# installation so nothing needs root.
+FLATHUB_NAME = "flathub"
+FLATHUB_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+# The game launcher, verified on Flathub (https://flathub.org/apps/ and the id below).
+LAUNCHER = "com.heroicgameslauncher.hgl"
+LAUNCHER_NAME = "the game launcher"
+# The compatibility tool manager (GPL-3.0): installs other builds of the compatibility layer for the game store app.
+PROTON_MANAGER = "net.davidotek.pupgui2"
+PROTON_MANAGER_NAME = "a compatibility tool manager"
+# The launcher's sandbox cannot use the system MangoHud/gamescope; these Flathub
+# extensions give it its own copies. Their branch must match the launcher's runtime
+# branch (26.08 in Dec 2026), so it is read from the installed launcher, not hard-coded.
+LAYERS = ("org.freedesktop.Platform.VulkanLayer.MangoHud",
+          "org.freedesktop.Platform.VulkanLayer.gamescope")
+GUIDE = "/usr/local/share/yutu/games.md"
+# Shown words for the two layers (the ids above stay as they are: they are what flatpak needs).
+LAYER_WORDS = {"MangoHud": "performance overlay", "gamescope": "game scaler"}
+
+# The window's button words, one place each: every sentence that sends a person to a button uses these.
+ADD, UPDATE, TRY_AGAIN = "Add the game stores", "Update the game stores", "Try again"
+OPEN, STOP, REMOVE, TIPS = "Open", "Stop", "Remove the launcher", "Tips for faster games"
+BUTTONS = (ADD, UPDATE, TRY_AGAIN, OPEN, STOP, REMOVE, TIPS)
+# The launcher, its shared runtime and the extra compatibility builds take about 2.5 GB once unpacked.
+NEED_BYTES = 3 * 1024 ** 3
+SIZE = "downloads about 1 GB and needs about %d GB of free space" % (NEED_BYTES // 1024 ** 3)   # also in GUIDE
+CHECK_FAILED = "Could not check what is installed."
+PART_MISSING = "Added, but one part is missing. The games work without it."
+
+
+def default_runner(argv, **kw):
+    return subprocess.run(argv, **kw)
+
+
+class Stores:
+    def __init__(self, runner=None, which=None, ask=None, say=None, sys_root="",
+                 dry_run=False, space=None):
+        self.run = runner or default_runner
+        self.which = which or shutil.which
+        self.ask = ask or input
+        self.say = say or print
+        self.sys_root = sys_root
+        self.dry_run = dry_run
+        self.part_missing = False       # setup() added the launcher but not its overlay and scaler parts
+        self.last_error = ""            # flatpak's own words when a check got no answer
+        self.space = space if space is not None else \
+            (lambda: space_problem(free_bytes(flatpak_user_dir()), live=os.path.isdir(LIVE_MARK)))
+
+    # --- reading -------------------------------------------------------------
+    # None always means "no answer", never "nothing there": an installed launcher must not read as missing
+    # because the check failed.
+    def _out(self, argv):
+        try:
+            r = self.run(argv, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            self.last_error = "flatpak did not answer within a minute"
+            return None
+        except OSError as e:
+            self.last_error = (e.strerror or str(e)).lower()
+            return None
+        if r.returncode == 0:
+            return r.stdout
+        said = [l.strip() for l in (getattr(r, "stderr", "") or "").splitlines() if l.strip()]
+        self.last_error = said[-1][:200] if said else ""
+        return None
+
+    def check_failed(self, then):
+        """CHECK_FAILED with flatpak's own reason, so 'try again' is not the only thing to go on."""
+        why = (" flatpak said: %s." % self.last_error.rstrip(".")) if self.last_error else ""
+        return CHECK_FAILED + why + " " + then
+
+    def has_flatpak(self):
+        return self.which("flatpak") is not None
+
+    def has_remote(self):
+        """True or False; None when flatpak did not answer."""
+        out = self._out(["flatpak", "remotes", "--user", "--columns=name"])
+        return None if out is None else FLATHUB_NAME in out.split()
+
+    def installed(self, kind="--app"):
+        """What is there, as 'id' and 'id//branch'; None when flatpak did not answer."""
+        out = self._out(["flatpak", "list", "--user", kind, "--columns=application,branch"])
+        if out is None:
+            return None
+        found = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if parts:
+                found.add(parts[0])
+                if len(parts) > 1:
+                    found.add(parts[0] + "//" + parts[1])
+        return found
+
+    def runtime_branch(self):
+        """'26.08' from 'org.freedesktop.Platform/x86_64/26.08', or None."""
+        out = self._out(["flatpak", "info", "--user", "--show-runtime", LAUNCHER]) or ""
+        m = re.search(r"/([0-9][0-9.]*)\s*$", out.strip())
+        return m.group(1) if m else None
+
+    def layers_installed(self):
+        """{layer: True or False} for the launcher's extra parts; None when flatpak did not answer."""
+        branch = self.runtime_branch()
+        have = self.installed("--runtime") if branch else None
+        return None if have is None else {layer: "%s//%s" % (layer, branch) in have for layer in LAYERS}
+
+    def nvidia_version(self):
+        """Loaded NVIDIA kernel driver version, e.g. '580.95.05', or None."""
+        try:
+            with open(os.path.join(self.sys_root or "/", "sys/module/nvidia/version"),
+                      encoding="utf-8") as f:
+                v = f.read().strip()
+        except OSError:
+            return None
+        return v if re.fullmatch(r"[0-9]+(\.[0-9]+)+", v) else None
+
+    @staticmethod
+    def nvidia_extension(version):
+        # Flathub names the matching user-space driver GL.nvidia-580-95-05.
+        return "org.freedesktop.Platform.GL.nvidia-" + version.replace(".", "-")
+
+    def nvidia_ext_installed(self, ext):
+        """True or False; None when it was not found and flatpak did not answer everywhere."""
+        missing = False
+        for scope in ("--user", "--system"):
+            out = self._out(["flatpak", "list", scope, "--runtime", "--columns=application"])
+            if out is None:
+                missing = None
+            elif ext in out.split():
+                return True
+        return missing
+
+    # --- doing ---------------------------------------------------------------
+    def _do(self, argv):
+        self.say("  $ " + " ".join(argv))
+        if self.dry_run:
+            return True
+        try:
+            r = self.run(argv)
+        except OSError as e:
+            self.say("  ! could not run: %s" % e)
+            return False
+        if r.returncode != 0:
+            self.say("  ! failed (exit %d)" % r.returncode)
+            return False
+        return True
+
+    def source_reached(self):
+        """False when the app source is set up and does not answer. 'flatpak update' alone does not tell:
+        with no network it warns, says there is nothing to do and ends well."""
+        remote = self.has_remote()
+        if not remote:
+            return remote is False      # no source: nothing to reach; no answer: unknown
+        return self._out(["flatpak", "remote-ls", "--user", FLATHUB_NAME, "--columns=application"]) is not None
+
+    def _confirm(self, yes, question):
+        if yes or self.dry_run:
+            return True
+        try:
+            return self.ask(question + " Type yes to go on: ").strip().lower() in ("y", "yes")
+        except EOFError:
+            return False
+
+    def setup(self, yes=False, proton_manager=True):
+        self.part_missing = False
+        if not self.has_flatpak():
+            self.say("flatpak is not installed. Install it with:  sudo pacman -S --needed flatpak")
+            return 1
+        apps = [LAUNCHER] + ([PROTON_MANAGER] if proton_manager else [])
+        self.say("This will, for your user only:")
+        self.say("  - add the app source for this user")
+        self.say("  - install " + LAUNCHER_NAME + " (three more game stores in one app)")
+        if proton_manager:
+            self.say("  - install " + PROTON_MANAGER_NAME + " (extra compatibility for games made for another system)")
+        self.say("  - install the launcher's performance overlay and game scaler parts")
+        self.say("The first time it %s." % SIZE)
+        # The room check is for the big download. When the launcher (and the tool manager, if wanted) are in,
+        # only the small overlay and scaler parts are left: never refuse those (the window decides the same).
+        have = self.installed("--app")
+        big_in = have is not None and all(a in have for a in apps)
+        problem = None if big_in else self.space()
+        if problem:
+            self.say(problem)
+            return 1
+        if not self._confirm(yes, "Go ahead?"):
+            self.say("Nothing changed.")
+            return 1
+        ok = self._do(["flatpak", "remote-add", "--user", "--if-not-exists",
+                       FLATHUB_NAME, FLATHUB_URL])
+        ok = ok and self._do(["flatpak", "install", "--user", "--noninteractive", "-y",
+                              FLATHUB_NAME] + apps)
+        if not ok:
+            # The reason is in the installer's own lines just above; no guess here.
+            self.say("Setup did not finish; the reason is in the lines above. If they mention space or the "
+                     "network, fix that first, then run 'yutu-stores setup' again.")
+            return 1
+        branch = None if self.dry_run else self.runtime_branch()
+        if branch:
+            refs = ["%s//%s" % (layer, branch) for layer in LAYERS]
+            if not self._do(["flatpak", "install", "--user", "--noninteractive", "-y",
+                             FLATHUB_NAME] + refs):
+                self.part_missing = True
+        elif not self.dry_run:
+            self.say("  ! could not read the launcher's runtime branch; overlay and scaler parts skipped")
+            self.part_missing = True
+        else:
+            self.say("  $ flatpak install --user --noninteractive -y flathub <overlay and scaler layers for the launcher's runtime branch>")
+        self.say("")
+        if self.dry_run:
+            self.say("Dry run: nothing was changed.")
+            return 0
+        if self.part_missing:
+            self.say(PART_MISSING)
+            self.say("Run 'yutu-stores setup' again to add the performance overlay and game scaler.")
+            return 1
+        self.say("Done. Open the game launcher from the app menu (or press %s in the Game stores window)"
+                 " and sign in to your stores there." % OPEN)
+        self.say("Tips for the best speed: " + GUIDE)
+        return 0
+
+    def update(self, yes=False):
+        if not self.has_flatpak():
+            self.say("flatpak is not installed; nothing to update.")
+            return 1
+        if not self._do(["flatpak", "update", "--user", "--noninteractive", "-y"]):
+            self.say("Update did not finish; the reason is in the lines above. Run 'yutu-stores update' again.")
+            return 1
+        if not self.dry_run and not self.source_reached():
+            why = (" flatpak said: %s." % self.last_error.rstrip(".")) if self.last_error else ""
+            self.say("Could not reach the app source, so the game stores may not be up to date." + why
+                     + " Run 'yutu-stores update' again when you are online.")
+            return 1
+        self.say("Dry run: nothing was changed." if self.dry_run else "Up to date.")
+        return 0
+
+    def remove(self, yes=False):
+        if not self.has_flatpak():
+            self.say("flatpak is not installed; nothing to remove.")
+            return 0
+        apps = self.installed("--app")
+        runtimes = None if apps is None else self.installed("--runtime")
+        if runtimes is None:
+            self.say(self.check_failed("Nothing was removed. Try again."))
+            return 1
+        have = apps | runtimes
+        refs = [a for a in (LAUNCHER, PROTON_MANAGER) if a in have]
+        refs += sorted(r for r in have if "//" in r and r.split("//")[0] in LAYERS)
+        if not refs:
+            self.say("Nothing from yutu-stores is installed.")
+            return 0
+        # Plain words here; the ids stay in the flatpak command below (they are what flatpak needs).
+        words = ([LAUNCHER_NAME] if LAUNCHER in refs else []) \
+            + (["the compatibility tool manager"] if PROTON_MANAGER in refs else []) \
+            + (["the launcher's performance overlay and game scaler parts"]
+               if any(r.split("//")[0] in LAYERS for r in refs) else [])
+        self.say("This removes: " + ", ".join(words))
+        self.say("Your games and saves in the Games folder and the launcher's settings are kept.")
+        if not self._confirm(yes, "Remove?"):
+            self.say("Nothing changed.")
+            return 1
+        if not self._do(["flatpak", "uninstall", "--user", "--noninteractive", "-y"] + refs):
+            self.say("Remove did not finish; the reason is in the lines above (close the launcher if it is "
+                     "open). Run 'yutu-stores remove' again.")
+            return 1
+        # Shared runtimes nobody uses any more (not your apps, not your data). Their removal failing leaves
+        # only unused space behind, so it is said, not counted as a failed remove.
+        if not self._do(["flatpak", "uninstall", "--user", "--unused", "--noninteractive", "-y"]):
+            self.say("Removed. Some unused shared parts stay; 'yutu-stores remove' again tidies them.")
+            return 0
+        self.say("Dry run: nothing was changed." if self.dry_run else "Removed.")
+        return 0
+
+    def status(self):
+        rc, unknown = 0, []
+
+        def line(ok, text, missing=""):
+            if ok is None:
+                unknown.append(text)
+                self.say("  ??   " + text + ": could not check")
+            else:
+                self.say(("  ok   " if ok else "  --   ") + text + ("" if ok else missing))
+
+        steam = self.which("steam") is not None
+        line(steam, "Game store app", " (not installed: sudo pacman -S steam)")
+        fp = self.has_flatpak()
+        line(fp, "flatpak", " (not installed: sudo pacman -S --needed flatpak)")
+        if not fp:
+            self.say("Run 'yutu-stores setup' after installing flatpak.")
+            return 1
+        apps = self.installed("--app")
+        line(None if apps is None else self.has_remote(), "App source for this user")
+        launcher = None if apps is None else LAUNCHER in apps
+        line(launcher, "Game launcher (three more game stores)")
+        line(None if apps is None else PROTON_MANAGER in apps, "Compatibility tool manager (optional)")
+        if launcher:
+            layers = self.layers_installed()
+            for layer in LAYERS:
+                short = layer.rsplit(".", 1)[1]
+                line(None if layers is None else layers[layer],
+                     "launcher %s part" % LAYER_WORDS.get(short, short), " (run 'yutu-stores setup')")
+                if layers is not None and not layers[layer]:
+                    rc = 1
+        nv = self.nvidia_version()
+        if nv and launcher:
+            ok = self.nvidia_ext_installed(self.nvidia_extension(nv))
+            line(ok, "Graphics driver %s part for the launcher" % nv,
+                 " (run 'yutu-stores update'; the app source may need a day after a new driver)")
+            if not ok:
+                rc = 1
+        gm = self.which("gamemoded") is not None
+        line(gm, "gamemode (the launcher's game mode setting needs it)")
+        if unknown:
+            self.say(self.check_failed("Run 'yutu-stores' to try again."))
+            return 1
+        if not launcher:
+            self.say("Run 'yutu-stores setup' to add the launcher for three more game stores.")
+            rc = 1
+        return rc
+
+
+# --- the window (yutu-stores window) ---------------------------------------------------------
+# Plain helpers first (tested without GTK in tea/tests/test_yutu_stores.py), then the GTK 4 window.
+
+PCT_RE = re.compile(r"(?<![0-9])([0-9]{1,3})%")
+STEP_RE = re.compile(r"(?<![0-9/])([0-9]+)/([0-9]+)(?![0-9/])")
+
+
+def parse_progress(line):
+    """flatpak's progress text -> (item, items, percent); any part may be None.
+    'Installing 2/5... 45%' -> (2, 5, 45). Lines without numbers -> (None, None, None)."""
+    item = items = pct = None
+    m = STEP_RE.search(line)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if 0 < a <= b <= 100:
+            item, items = a, b
+    m = PCT_RE.search(line)
+    if m and int(m.group(1)) <= 100:
+        pct = int(m.group(1))
+    return item, items, pct
+
+
+def overall_fraction(step, steps, item, items, pct):
+    """Progress 0..1 over the whole job: each of `steps` commands is an equal share, and inside a command
+    flatpak's 'item/items' and percent move the bar on. Never goes past the end of the current step."""
+    steps = max(1, steps)
+    step = max(1, min(step, steps))
+    inner = 0.0
+    if item and items:
+        inner = (item - 1 + (pct or 0) / 100.0) / items
+    elif pct is not None:
+        inner = pct / 100.0
+    inner = max(0.0, min(0.999, inner))
+    return (step - 1 + inner) / steps
+
+
+def command_words(argv):
+    """What one flatpak command does, in plain words."""
+    sub = argv[1] if len(argv) > 1 else ""
+    if sub == "install" and any(a.split("//")[0] in LAYERS for a in argv):
+        return "Adding the performance overlay and game scaler"
+    if sub == "uninstall" and "--unused" in argv:
+        return "Cleaning up"
+    return {"remote-add": "Adding the app source", "install": "Downloading and installing",
+            "update": "Downloading and updating", "uninstall": "Removing"}.get(sub, "Working")
+
+
+def step_text(step, steps, words, item=None, items=None, pct=None):
+    """The line under the bar. Built from the numbers in the installer's output, never its own words:
+    those stay under Details."""
+    more = (["part %d of %d" % (item, items)] if item and items else []) + (["%d%%" % pct] if pct is not None else [])
+    return "Step %d of %d: %s%s" % (step, steps, words, " (%s)" % ", ".join(more) if more else "")
+
+
+LIVE_MARK = "/run/archiso"      # present only when Yutu runs from the USB drive (changes are kept in memory)
+
+
+def flatpak_user_dir(env=None):
+    env = os.environ if env is None else env
+    data = env.get("XDG_DATA_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local", "share")
+    return os.path.join(data, "flatpak")
+
+
+def free_bytes(path):
+    """Free space for `path`, looking at the nearest folder that exists; None if it cannot be read."""
+    p = os.path.abspath(path)
+    while not os.path.isdir(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    try:
+        st = os.statvfs(p)
+    except OSError:
+        return None
+    return st.f_bavail * st.f_frsize
+
+
+def space_problem(free, live=False, need=NEED_BYTES):
+    """A plain sentence when there is not enough room to add the stores, else None."""
+    if free is None or free >= need:
+        return None
+    have = "%.1f GB" % (int(free * 10 / 1024 ** 3) / 10.0)     # rounded down: never "3.0 GB is not enough"
+    if live:
+        return ("Not enough room: Yutu is running from the USB drive, which keeps changes in memory (%s free). "
+                "Adding the game stores %s. Install Yutu on your computer first, then add them there."
+                % (have, SIZE))
+    return ("Not enough free space on your computer: %s free. Adding the game stores %s. Make some room in "
+            "your home folder and try again." % (have, SIZE))
+
+
+# How the installer and the libraries under it speak of the network ("bus connection" is not the internet).
+NETWORK_RE = re.compile(r"could(?: not|n't) (?:resolve|connect)|(?<!bus )connection|timed out|timeout was reached"
+                        r"|unreachable|name resolution")
+
+
+def failure_text(lines):
+    """Why a job failed, in plain words, from the installer's output. Names a cause only when the output does."""
+    text = "\n".join(lines).lower()
+    if "no space left" in text or "not enough space" in text or "enospc" in text:
+        return "That did not finish: the disk is full. Make some room and try again. Details below."
+    if NETWORK_RE.search(text):
+        return "That did not finish. Check the internet connection and try again. Details below."
+    return "That did not finish. Details below."
+
+
+def outcome_text(what, rc, cancelled=False, part_missing=False, lines=()):
+    """The sentence when a job has ended. The list above it is read again at the same moment."""
+    if cancelled:
+        return "Stopped. " + {"setup": "What was already added stays.",
+                              "update": "What was already updated stays updated.",
+                              "remove": "The list above shows what is still there."}[what]
+    if what == "setup" and part_missing:
+        return PART_MISSING
+    if rc == 0:
+        return {"setup": 'Done. Press "%s" next to the stores to sign in.' % OPEN,
+                "update": "The game stores are up to date.", "remove": "Removed."}[what]
+    return failure_text(lines)
+
+
+class StreamRunner:
+    """A runner for Stores that sends the output of changing commands line by line to `on_line`
+    (so the window can show it) and can be cancelled. Read-only queries (capture_output) run as usual.
+    No timers: a thread blocks in read() on the pipe while the command works."""
+
+    def __init__(self, on_line, on_command=None):
+        self.on_line = on_line
+        self.on_command = on_command
+        self.cancelled = False
+        self._proc = None
+
+    def __call__(self, argv, **kw):
+        if kw.get("capture_output"):
+            return subprocess.run(argv, **kw)
+        if self.cancelled:
+            return subprocess.CompletedProcess(argv, 1)
+        if self.on_command:
+            self.on_command(argv)
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL)
+        self._proc = proc
+        try:
+            self.pump(proc.stdout, self.on_line)
+        finally:
+            proc.stdout.close()
+            rc = proc.wait()
+            self._proc = None
+        return subprocess.CompletedProcess(argv, 1 if self.cancelled else rc)
+
+    @staticmethod
+    def pump(stream, on_line):
+        """Split a byte stream on newlines and carriage returns (flatpak redraws its bar with \r)."""
+        buf = b""
+        while True:
+            chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+            if not chunk:
+                break
+            buf += chunk.replace(b"\r", b"\n")
+            *lines, buf = buf.split(b"\n")
+            for raw in lines:
+                text = raw.decode("utf-8", "replace").strip()
+                if text:
+                    on_line(text)
+        text = buf.decode("utf-8", "replace").strip()
+        if text:
+            on_line(text)
+
+    def cancel(self):
+        self.cancelled = True
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+
+
+def snapshot(st, live=None):
+    """What is set up, as a dict for the window (status() prints the same for the terminal).
+    live: running from the USB drive (default: look for LIVE_MARK).
+    A value of None means that flatpak did not answer; "checked" is False when there is one."""
+    live = os.path.isdir(LIVE_MARK) if live is None else bool(live)
+    snap = {"steam": st.which("steam") is not None, "live": live, "checked": True,
+            "flatpak": st.has_flatpak(), "remote": False,
+            "launcher": False, "proton_manager": False, "layers": False, "nvidia": None,
+            "nvidia_ok": True, "gamemode": st.which("gamemoded") is not None}
+    if not snap["flatpak"]:
+        return snap
+    apps = st.installed("--app")
+    if apps is None:                    # do not wait for more answers from a flatpak that gives none
+        snap.update(checked=False, remote=None, launcher=None, proton_manager=None, layers=None)
+        return snap
+    snap["remote"] = st.has_remote()
+    snap["launcher"] = LAUNCHER in apps
+    snap["proton_manager"] = PROTON_MANAGER in apps
+    if snap["launcher"]:
+        layers = st.layers_installed()
+        snap["layers"] = None if layers is None else all(layers.values())
+        nv = st.nvidia_version()
+        if nv:
+            snap["nvidia"] = nv
+            snap["nvidia_ok"] = st.nvidia_ext_installed(st.nvidia_extension(nv))
+    snap["checked"] = None not in (snap["remote"], snap["layers"], snap["nvidia_ok"])
+    return snap
+
+
+def steam_text(snap):
+    """The game store app's subtitle. It is in the installed system's package list but not on the live USB,
+    so 'missing' means different things in the two places; each sentence says only what is true."""
+    if snap["steam"]:
+        return "Ready"
+    if snap.get("live"):
+        return "Comes with Yutu when you install it on your computer. Not part of this USB version."
+    return "Missing from this computer (it may have been removed)"
+
+
+def intro_text(snap):
+    """The sentence under the heading. Claims the game store app is here only when it is."""
+    rest = ("Add one launcher for three more game stores. It installs for you only, needs no "
+            "password, and can be removed again. The first time it %s." % SIZE)
+    if snap is None:
+        return rest
+    if not snap["checked"]:
+        return '%s Press "%s".' % (CHECK_FAILED, TRY_AGAIN)
+    if snap["steam"]:
+        return "The game store app is ready to use. " + rest
+    if snap.get("live"):
+        return "The game store app comes with Yutu once it is installed on your computer. " + rest
+    return rest
+
+
+QUICK_EXIT_S = 15      # an app that ends badly this soon after "Open" did not really open
+
+
+def open_log_path(env=None):
+    """Where an opened app's own error lines go (kept for one opening), so a quick failure can be named."""
+    env = os.environ if env is None else env
+    cache = env.get("XDG_CACHE_HOME") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".cache")
+    return os.path.join(cache, "yutu", "stores-open.log")
+
+
+def quick_exit_text(code, seconds, said=""):
+    """The toast for an app that ended badly right after "Opening...": None when it ran normally or for a while
+    (a game launcher closed after an hour with an error is not "could not open")."""
+    if code == 0 or seconds > QUICK_EXIT_S:
+        return None
+    lines = [l.strip() for l in (said or "").splitlines() if l.strip()]
+    why = lines[-1][:160] if lines else ""
+    return "It closed right away%s." % ((": " + why) if why else "")
+
+
+def guide_path(candidates=None):
+    """The tips file: the installed copy, else the one next to this script (running from the source)."""
+    if candidates is None:
+        candidates = (GUIDE, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "share", "games.md"))
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _markup_escape(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def guide_markup(md):
+    """The tips (a small Markdown file) as Pango markup for a label: headings bold and larger,
+    **bold**, `code` in a fixed font, links as plain text. Pure, so it is tested."""
+    out = []
+    for line in md.splitlines():
+        m = re.match(r"^(#{1,6})\s+(.*)$", line)
+        text = _markup_escape(m.group(2) if m else line)
+        text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)", text)
+        text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
+        text = re.sub(r"`([^`]+)`", r"<tt>\1</tt>", text)
+        if m:
+            size = "x-large" if len(m.group(1)) == 1 else "large"
+            text = '<span size="%s"><b>%s</b></span>' % (size, text)
+        out.append(text)
+    return "\n".join(out).strip() + "\n"
+
+
+# The status icon at the start of each row (see view()).
+MARK_ICONS = {"ok": "emblem-ok-symbolic", "add": "list-add-symbolic", "info": "dialog-information-symbolic"}
+
+
+def view(snap):
+    """Rows and the main button for the window, from a snapshot. Pure, so it is tested.
+    rows: [(key, title, subtitle, ok, open_key or None, mark)]; main: (action, label).
+    mark is the row's icon: "ok" (ready), "add" (the main button adds it) or "info" (this window
+    cannot add it, e.g. the game store app, which only comes with the installed system: a plus there would
+    promise something the window does not do; also when flatpak did not answer, so nobody knows)."""
+    def mark(ok, addable=True):
+        return "ok" if ok else ("add" if addable and ok is not None else "info")
+
+    def words(ok, ready, missing):
+        return "Could not check" if ok is None else (ready if ok else missing)
+
+    if not snap["flatpak"]:
+        main = ("none", "App installer missing")
+    elif not snap["checked"]:
+        main = ("refresh", TRY_AGAIN)
+    elif not snap["launcher"] or not snap["layers"]:
+        main = ("setup", ADD)
+    else:
+        main = ("update", UPDATE)
+    # A row names the button that is really there: the main one, whatever it is now.
+    lacks = {"setup": 'Missing. Press "%s" to add it.' % ADD}.get(main[0], "Missing")
+    driver = {"setup": 'Missing. Press "%s" first.' % ADD,
+              "update": 'Missing. Press "%s". After a new driver it can take a day until the part is out.'
+                        % UPDATE}.get(main[0], "Missing")
+    rows = [("steam", "Game store app", steam_text(snap),
+             snap["steam"], "steam" if snap["steam"] else None, mark(snap["steam"], addable=False)),
+            ("launcher", "Three more game stores",
+             words(snap["launcher"], "Ready (in the game launcher)", "Not added yet"),
+             snap["launcher"], "launcher" if snap["launcher"] else None, mark(snap["launcher"])),
+            ("proton", "Extra compatibility for games made for another system",
+             words(snap["proton_manager"], "Ready", "Not added yet (optional)"),
+             snap["proton_manager"], "proton" if snap["proton_manager"] else None,
+             mark(snap["proton_manager"]))]
+    if snap["launcher"]:
+        rows.append(("layers", "Performance overlay and game scaler parts",
+                     words(snap["layers"], "Ready", lacks),
+                     snap["layers"], None, mark(snap["layers"])))
+    if snap["launcher"] and snap["nvidia"]:
+        rows.append(("nvidia", "Graphics driver part (%s)" % snap["nvidia"],
+                     words(snap["nvidia_ok"], "Ready", driver),
+                     snap["nvidia_ok"], None, mark(snap["nvidia_ok"])))
+    return rows, main
+
+
+PAD_LIBRARY = ("/usr/local/lib/yutu-pad",       # the installed copy, else the one in the source tree
+               os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "desktop", "full-moon", "system",
+                            "usr", "local", "lib", "yutu-pad"))
+PAD_SCROLL = 0.25               # of the visible height, per press or repeat, where only text is left to see
+
+
+def load_pad_reader():
+    """yutupad.reader.Reader, or None when the pad package is missing (the window works without it)."""
+    for folder in PAD_LIBRARY:
+        if os.path.isfile(os.path.join(folder, "yutupad", "__init__.py")):
+            if folder not in sys.path:
+                sys.path.append(folder)         # at the end, so it hides nothing of ours
+            break
+    try:
+        from yutupad.reader import Reader
+    except ImportError:
+        return None
+    return Reader
+
+
+def pad_step(action):
+    """What a pad's action (yutupad.keys.ACT_*) does in the window: "move", "press", "back" or None."""
+    if action in ("up", "down", "left", "right"):
+        return "move"
+    return {"open": "press", "back": "back"}.get(action)
+
+
+def run_window(argv=None):
+    import types
+
+    import gi
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gio, GLib, Gtk, Pango
+
+    css = b"""
+    .ys-hero { font-size: 22px; font-weight: 700; }
+    .ys-big { min-height: 56px; padding: 0 32px; font-size: 16px; font-weight: 600; border-radius: 999px; }
+    .ys-step { font-weight: 600; }
+    .ys-log { font-family: monospace; font-size: 11px; }
+    .ys-note { font-size: 12px; }
+    progressbar trough, progressbar progress { min-height: 8px; border-radius: 999px; }
+    """
+
+    def later(fn, *args):
+        GLib.idle_add(lambda: (fn(*args), GLib.SOURCE_REMOVE)[1])
+
+    def launch(argv_):
+        """The started app, or None. Its error lines go to open_log_path() (a pipe nobody reads could fill and
+        stop a chatty app), so a quick failure can be named."""
+        try:
+            lau = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDOUT_SILENCE)
+            try:
+                os.makedirs(os.path.dirname(open_log_path()), exist_ok=True)
+                lau.set_stderr_file_path(open_log_path())
+            except OSError:
+                lau.set_flags(Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+            return lau.spawnv(argv_)
+        except GLib.Error:
+            return None
+
+    class Win(Adw.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Game stores", default_width=560, default_height=680)
+            self.busy = False
+            self.measured = False
+            self.runner = None
+            self.pad = None             # yutupad.reader.Reader, open only while this window is the active one
+            self.tips = None            # the scrolled text of the tips, while they are shown
+            self.open_buttons = {}      # row -> its Open button
+            self.main_action = "none"
+            self.big_parts_in = False       # the launcher and the tool manager are both installed
+            self.step = self.steps = 1
+            self.step_words = ""
+            self.toasts = Adw.ToastOverlay()
+            tv = Adw.ToolbarView()
+            tv.add_top_bar(Adw.HeaderBar())
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            self.page = scroll
+            clamp = Adw.Clamp(maximum_size=520)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                          margin_top=24, margin_bottom=24, margin_start=24, margin_end=24)
+            hero = Gtk.Label(label="More places to get games", xalign=0)
+            hero.add_css_class("ys-hero")
+            # The game store app's sentence is added in show(), once it is known whether it is really here.
+            intro = Gtk.Label(xalign=0, wrap=True, label=intro_text(None))
+            intro.add_css_class("dim-label")
+            self.intro = intro
+            self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+            self.list.add_css_class("boxed-list")
+
+            self.main_btn = Gtk.Button(label="Checking...", halign=Gtk.Align.CENTER, sensitive=False)
+            self.main_btn.add_css_class("suggested-action")
+            self.main_btn.add_css_class("ys-big")
+            self.main_btn.connect("clicked", lambda *_: self.on_main())
+
+            self.prog_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, visible=False)
+            self.step_label = Gtk.Label(xalign=0, wrap=True)
+            self.step_label.add_css_class("ys-step")
+            self.bar = Gtk.ProgressBar()
+            self.line_label = Gtk.Label(xalign=0, wrap=True)
+            self.line_label.add_css_class("dim-label")
+            self.line_label.add_css_class("ys-note")
+            self.cancel_btn = Gtk.Button(label=STOP, halign=Gtk.Align.END)
+            self.cancel_btn.add_css_class("pill")
+            self.cancel_btn.connect("clicked", lambda *_: self.on_cancel())
+            self.log = Gtk.TextBuffer()
+            log_view = Gtk.TextView(buffer=self.log, editable=False, cursor_visible=False,
+                                    wrap_mode=Gtk.WrapMode.CHAR, monospace=True)
+            log_view.add_css_class("ys-log")
+            log_scroll = Gtk.ScrolledWindow(min_content_height=140, child=log_view)
+            self.log_view = log_view
+            self.details = Gtk.Expander(label="Details", child=log_scroll)
+            for w in (self.step_label, self.bar, self.line_label, self.cancel_btn, self.details):
+                self.prog_box.append(w)
+
+            self.more = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+            self.remove_btn = Gtk.Button(label=REMOVE)
+            self.remove_btn.add_css_class("pill")
+            self.remove_btn.add_css_class("destructive-action")
+            self.remove_btn.connect("clicked", lambda *_: self.confirm_remove())
+            tips = Gtk.Button(label=TIPS)
+            tips.add_css_class("pill")
+            tips.connect("clicked", lambda *_: self.open_tips())
+            self.more.append(tips)
+            self.more.append(self.remove_btn)
+            note = Gtk.Label(xalign=0, wrap=True, label=(
+                "You sign in to each store inside the launcher. Yutu never sees your password. "
+                "Your games and saves stay in your Games folder even if you remove the launcher."))
+            note.add_css_class("dim-label")
+            note.add_css_class("ys-note")
+            for w in (hero, intro, self.list, self.main_btn, self.prog_box, self.more, note):
+                box.append(w)
+            clamp.set_child(box)
+            scroll.set_child(clamp)
+            tv.set_content(scroll)
+            self.toasts.set_child(tv)
+            self.set_content(self.toasts)
+            self.connect("close-request", self.on_close)
+            self.connect("notify::is-active", self.on_active)
+            self.refresh()
+
+        # ---- state
+        def refresh(self):
+            def work():
+                try:
+                    snap = snapshot(Stores())
+                except Exception as e:      # a broken flatpak must not leave the window stuck
+                    snap = None
+                    sys.stderr.write("yutu-stores: status failed: %s\n" % e)
+                later(self.show, snap)
+            threading.Thread(target=work, daemon=True).start()
+
+        def show(self, snap):
+            child = self.list.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                self.list.remove(child)
+                child = nxt
+            self.open_buttons = {}
+            self.list.set_visible(snap is not None)     # an empty frame says nothing
+            if snap is None:
+                self.intro.set_label('%s Press "%s".' % (CHECK_FAILED, TRY_AGAIN))
+                self.main_btn.set_label(TRY_AGAIN)
+                self.main_action = "refresh"
+                self.main_btn.set_sensitive(True)
+                self.remove_btn.set_visible(False)
+                return
+            rows, (action, text) = view(snap)
+            self.intro.set_label(intro_text(snap))
+            for _key, title, sub, ok, open_key, kind in rows:
+                row = Adw.ActionRow(title=title, subtitle=sub)
+                mark = Gtk.Image.new_from_icon_name(MARK_ICONS[kind])
+                if not ok:
+                    mark.add_css_class("dim-label")
+                row.add_prefix(mark)
+                if open_key:
+                    b = Gtk.Button(label=OPEN, valign=Gtk.Align.CENTER)
+                    b.add_css_class("pill")
+                    b.connect("clicked", lambda _b, k=open_key: self.open_app(k))
+                    row.add_suffix(b)
+                    self.open_buttons[row] = b
+                self.list.append(row)
+            self.main_action = action
+            self.main_btn.set_label(text)
+            self.main_btn.set_sensitive(action != "none" and not self.busy)
+            self.big_parts_in = bool(snap["launcher"] and snap["proton_manager"])
+            self.remove_btn.set_visible(bool(snap["launcher"] or snap["proton_manager"]))
+            if action == "none":
+                self.toasts.add_toast(Adw.Toast(title="The app installer (flatpak) is missing from this system.",
+                                                timeout=0))
+
+        # ---- buttons
+        def open_app(self, key):
+            argv_ = {"steam": ["steam"], "launcher": ["flatpak", "run", LAUNCHER],
+                     "proton": ["flatpak", "run", PROTON_MANAGER]}[key]
+            started = time.monotonic()
+            proc = launch(argv_)
+            if proc is None:
+                self.toasts.add_toast(Adw.Toast(title="Could not open it.", timeout=4))
+                return
+            self.toasts.add_toast(Adw.Toast(title="Opening...", timeout=2))
+
+            def ended(p, res):
+                try:
+                    p.wait_finish(res)
+                except GLib.Error:
+                    return
+                code = p.get_exit_status() if p.get_if_exited() else 1
+                try:
+                    with open(open_log_path(), encoding="utf-8", errors="replace") as f:
+                        said = f.read()[-4000:]
+                except OSError:
+                    said = ""
+                text = quick_exit_text(code, time.monotonic() - started, said)
+                if text:
+                    self.toasts.add_toast(Adw.Toast(title=text, timeout=8))
+            proc.wait_async(None, ended)                     # also reaps it: no zombie
+
+        def open_tips(self):
+            # Shown inside this window, not handed to another app: opening a .md file depends on which
+            # app claims Markdown, and the build #12 click test could not confirm that anything opened.
+            path = guide_path()
+            try:
+                with open(path, encoding="utf-8") as f:
+                    md = f.read()
+                markup = guide_markup(md)
+            except (OSError, TypeError, UnicodeDecodeError):
+                self.toasts.add_toast(Adw.Toast(title="The tips for faster games are missing from this system.",
+                                                timeout=5))
+                return
+            text = Gtk.Label(xalign=0, yalign=0, wrap=True, selectable=True, use_markup=True,
+                             margin_top=12, margin_bottom=24, margin_start=24, margin_end=24)
+            try:
+                Pango.parse_markup(markup, -1, "\0")   # bad markup would leave the label blank
+                text.set_markup(markup)
+            except GLib.Error:
+                text.set_use_markup(False)
+                text.set_label(md)                    # the plain file, not half-escaped markup
+            view_ = Adw.ToolbarView()
+            view_.add_top_bar(Adw.HeaderBar())
+            tips = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, child=text)
+            view_.set_content(tips)
+            dialog = Adw.Dialog(title=TIPS, content_width=560, content_height=640,
+                                child=view_)
+            dialog.connect("closed", lambda *_: setattr(self, "tips", None))
+            self.tips = tips
+            dialog.present(self)
+
+        def on_main(self):
+            if self.main_action == "refresh":
+                self.main_btn.set_sensitive(False)
+                self.main_btn.set_label("Checking...")
+                self.refresh()
+            elif self.main_action == "setup":
+                # The room is for the launcher and the tool manager with what they need. A set-up that stopped
+                # between the two still has a large download to come; only the small parts need no such check.
+                problem = None if self.big_parts_in else \
+                    space_problem(free_bytes(flatpak_user_dir()), live=os.path.isdir(LIVE_MARK))
+                if problem:                         # say it now instead of failing half-way through a download
+                    self.prog_box.set_visible(True)
+                    self.show_working(False)
+                    self.details.set_visible(False)     # nothing ran, so there are none
+                    self.step_label.set_label(problem)
+                    return
+                self.start("setup")
+            elif self.main_action == "update":
+                self.start("update")
+
+        def confirm_remove(self):
+            d = Adw.AlertDialog(heading="Remove the game launcher?",
+                                body="The launcher and its parts are uninstalled. Your games, saves and the "
+                                     "launcher's settings stay in your home folder.")
+            d.add_response("cancel", "Keep it")
+            d.add_response("remove", "Remove")
+            d.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("cancel")
+            d.set_close_response("cancel")
+            d.connect("response", lambda _d, r: self.start("remove") if r == "remove" else None)
+            d.present(self)
+
+        def on_cancel(self):
+            if self.runner:
+                self.runner.cancel()
+                self.step_label.set_label("Stopping...")
+                self.cancel_btn.set_sensitive(False)
+
+        def still_working(self):
+            self.toasts.add_toast(Adw.Toast(title="Still working. Press %s first to close this window." % STOP,
+                                            timeout=4))
+
+        def on_close(self, *_):
+            # Closing would stop the download or the removal half-way without a word: say so and stay.
+            if self.busy and self.runner and not self.runner.cancelled:
+                self.still_working()
+                return True
+            if self.pad is not None:
+                self.pad.close()
+            if self.runner:
+                self.runner.cancel()
+            return False
+
+        # ---- the pad: the compositor does not read pads, so the window does, with the game menu's own reader
+        def on_active(self, *_):
+            """Read pads only while this window is the active one: never behind a game, the game menu or quick
+            settings, which would move this window too."""
+            if self.is_active():
+                GLib.idle_add(self.start_pad)       # after the window is up: loading the library may take a moment
+            elif self.pad is not None:
+                self.pad.close()
+
+        def start_pad(self):
+            if not self.is_active():
+                return GLib.SOURCE_REMOVE
+            if self.pad is None:
+                reader = load_pad_reader()
+                if reader is None:
+                    return GLib.SOURCE_REMOVE
+                # The Home button does nothing here: showing the game menu is the menu's own job.
+                self.pad = reader(types.SimpleNamespace(GLib=GLib, Gio=Gio), self.on_pad, lambda: None,
+                                  lambda _count: None, lambda: False, lambda: "hold")
+            self.pad.start()
+            return GLib.SOURCE_REMOVE
+
+        def on_pad(self, action):
+            if not self.is_active():
+                return
+            what = pad_step(action)
+            dialog = self.get_visible_dialog()
+            if what == "back":
+                if dialog is not None:
+                    dialog.close()                  # the question about removing counts this as "Keep it"
+                elif self.busy:                     # closing would stop the download
+                    self.still_working()
+                else:
+                    self.close()
+                return
+            if what is None:
+                return
+            if dialog is not None and self.tips is not None:
+                self.scroll(self.tips, action)      # only text in there: up and down read it
+                return
+            top = self if dialog is None else dialog
+            focus = self.get_focus()
+            if focus is not None and (not focus.get_mapped() or (dialog is not None and not focus.is_ancestor(dialog))):
+                focus = None
+            self.set_focus_visible(True)
+            if focus is None:                       # nothing has the focus yet: the first control gets it
+                top.child_focus(Gtk.DirectionType.TAB_FORWARD)
+            elif what == "press":
+                self.open_buttons.get(focus, focus).activate()      # a row opens what its button opens
+            elif not top.child_focus({"up": Gtk.DirectionType.UP, "down": Gtk.DirectionType.DOWN,
+                                      "left": Gtk.DirectionType.LEFT, "right": Gtk.DirectionType.RIGHT}[action]) \
+                    and dialog is None:
+                self.scroll(self.page, action)      # no control further on, but maybe more text
+
+        def scroll(self, area, action):
+            way = {"up": -1, "down": 1}.get(action)
+            if way:
+                adj = area.get_vadjustment()
+                adj.set_value(adj.get_value() + way * PAD_SCROLL * adj.get_page_size())     # it stops at the ends
+
+        # ---- a job in a worker thread; every GTK call goes back through idle_add
+        def show_working(self, on):
+            """The bar, the line under it and Stop are there only while something runs."""
+            self.line_label.set_label("")
+            for w in (self.bar, self.line_label, self.cancel_btn):
+                w.set_visible(on)
+
+        def start(self, what):
+            if self.busy:
+                return
+            self.busy = True
+            self.main_btn.set_sensitive(False)
+            self.more.set_sensitive(False)
+            self.log.set_text("")
+            self.prog_box.set_visible(True)
+            self.show_working(True)
+            self.details.set_visible(True)
+            self.cancel_btn.set_sensitive(True)
+            self.bar.set_fraction(0.0)
+            self.step, self.steps = 0, {"setup": 3, "update": 1, "remove": 2}[what]
+            titles = {"setup": "Adding the game stores", "update": "Updating the game stores",
+                      "remove": "Removing the launcher"}
+            self.step_label.set_label(titles[what] + "...")
+            self.runner = StreamRunner(on_line=lambda t: later(self.on_line, t),
+                                       on_command=lambda a: later(self.on_command, a))
+            st = Stores(runner=self.runner, say=lambda *a: later(self.add_log, " ".join(str(x) for x in a)),
+                        ask=lambda q: "no")
+
+            def work():
+                try:
+                    if what == "setup":
+                        rc = st.setup(yes=True)
+                    elif what == "update":
+                        rc = st.update(yes=True)
+                    else:
+                        rc = st.remove(yes=True)
+                except Exception as e:
+                    later(self.add_log, "error: %s" % e)
+                    rc = 1
+                later(self.finish, what, rc, self.runner.cancelled, st.part_missing)
+            threading.Thread(target=work, daemon=True).start()
+
+        def add_log(self, text):
+            self.log.insert(self.log.get_end_iter(), text + "\n")
+            if self.log.get_line_count() > 2000:            # keep the log small on a long download
+                start = self.log.get_start_iter()
+                cut = self.log.get_iter_at_line(500)
+                cut = cut[1] if isinstance(cut, tuple) else cut
+                self.log.delete(start, cut)
+            self.log_view.scroll_to_iter(self.log.get_end_iter(), 0.0, False, 0.0, 0.0)
+
+        def on_command(self, argv_):
+            self.step = min(self.step + 1, self.steps)
+            self.step_words = command_words(argv_)
+            self.line_label.set_label(step_text(self.step, self.steps, self.step_words))
+            self.bar.set_fraction(overall_fraction(self.step, self.steps, None, None, None))
+            self.measured = False
+
+        def on_line(self, text):
+            self.add_log(text)
+            item, items, pct = parse_progress(text)
+            if item is not None or pct is not None:
+                self.line_label.set_label(step_text(self.step, self.steps, self.step_words, item, items, pct))
+                self.bar.set_fraction(overall_fraction(self.step, self.steps, item, items, pct))
+                self.measured = True
+            elif not self.measured:
+                self.bar.pulse()        # moves once per line of output: no timer
+
+        def finish(self, what, rc, cancelled, part_missing=False):
+            self.busy = False
+            self.runner = None
+            self.more.set_sensitive(True)
+            self.show_working(False)
+            start, end = self.log.get_bounds()
+            lines = self.log.get_text(start, end, False).splitlines()
+            self.step_label.set_label(outcome_text(what, rc, cancelled, part_missing, lines))
+            self.refresh()
+
+    class App(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id="org.yutu.GameStores", flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+        def do_activate(self):
+            win = self.get_active_window()
+            if win is None:
+                provider = Gtk.CssProvider()
+                if hasattr(provider, "load_from_string"):       # GTK 4.12 and later
+                    provider.load_from_string(css.decode())
+                else:
+                    provider.load_from_data(css)
+                from gi.repository import Gdk
+                Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                                          Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+                win = Win(self)
+            win.present()
+
+    return App().run([PROG])
+
+
+def main(argv=None, stores=None):
+    p = argparse.ArgumentParser(prog=PROG, description="Set up one game launcher for three more "
+                                "game stores, next to the game store app that comes with Yutu.")
+    p.add_argument("command", nargs="?", default="status",
+                   choices=("status", "setup", "update", "remove", "window"))
+    p.add_argument("--yes", action="store_true", help="do not ask")
+    p.add_argument("--dry-run", action="store_true", help="only print what would run")
+    p.add_argument("--no-tool-manager", action="store_true",
+                   help="setup: leave out the compatibility tool manager")
+    p.add_argument("--version", action="version", version="%(prog)s " + VERSION)
+    a = p.parse_args(argv)
+    if os.geteuid() == 0 and a.command != "status" and stores is None:
+        print("%s: run it as your normal user, not with sudo (it installs for your user only)." % PROG,
+              file=sys.stderr)
+        return 2
+    if a.command == "window":
+        return run_window()
+    s = stores or Stores(dry_run=a.dry_run)
+    s.dry_run = a.dry_run
+    if a.command == "setup":
+        return s.setup(yes=a.yes, proton_manager=not a.no_tool_manager)
+    if a.command == "update":
+        return s.update(yes=a.yes)
+    if a.command == "remove":
+        return s.remove(yes=a.yes)
+    return s.status()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n%s: stopped. What was already added stays; run the same command again to finish." % PROG,
+              file=sys.stderr)
+        sys.exit(130)

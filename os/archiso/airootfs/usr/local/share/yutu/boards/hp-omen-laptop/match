@@ -1,0 +1,4 @@
+# Model names (board_name + product_name from /sys/class/dmi/id) this profile is for.
+# Matched case-insensitively as part of the name: "OMEN by HP Laptop 16-xf0xxx",
+# "OMEN Gaming Laptop 16-...", "OMEN Transcend 14-...".
+OMEN

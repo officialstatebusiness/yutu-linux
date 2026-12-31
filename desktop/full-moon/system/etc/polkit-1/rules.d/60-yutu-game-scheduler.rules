@@ -1,0 +1,15 @@
+// Yutu: game mode's processor scheduler switch (Moon Mirror > Advanced > Speed tests, off by default).
+//
+// Game mode runs as the person playing, and the scheduler loader (package scx-tools) asks for an
+// administrator password on every start, switch or stop (its policy: allow_active = auth_admin_keep,
+// action org.scx.loader.manage-schedulers). Measured in the test VM on 25 Dec 2026: "Not allowed!" for
+// the desktop user, works as root. This rule allows that one action without a password, only for a
+// person at the machine (local, active session) who is an administrator (group wheel). Nothing else.
+// Remove this file to go back to the password.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.scx.loader.manage-schedulers" &&
+        subject.local && subject.active && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

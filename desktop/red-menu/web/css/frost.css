@@ -1,0 +1,219 @@
+/* The white and light-blue look. Each rule here repaints one from the files loaded before it: red becomes light blue and
+   dark panels become white. High contrast wins over all of it. */
+body.frost.no-wall.no-wall.no-wall:not(.hi-contrast) { background:
+  radial-gradient(60% 46% at 50% 58%, rgba(134, 200, 250, .70), rgba(134, 200, 250, 0) 72%),
+  radial-gradient(38% 40% at 14% 16%, rgba(255, 255, 255, .95), rgba(255, 255, 255, 0) 70%),
+  radial-gradient(44% 48% at 88% 20%, rgba(186, 224, 252, .75), rgba(186, 224, 252, 0) 70%),
+  linear-gradient(#fbfdff, #e6f2fc 62%, #d3e8f9); }
+body.frost:not(.hi-contrast) .season-winter i { background: radial-gradient(circle, rgba(255, 255, 255, 1) 0 18%, rgba(150, 208, 250, .55) 42%, rgba(150, 208, 250, 0) 72%); box-shadow: 0 0 14px 4px rgba(150, 208, 250, .38); opacity: .8; }
+body.frost:not(.hi-contrast).office.office { --hi: #ffffff; --lo: #a9d3f3; --face: #f1f8fe; }
+body.frost.frost:not(.hi-contrast) #office .win header { background: linear-gradient(90deg, #cfe6f9, #eef6fd); }
+body.frost.frost:not(.hi-contrast) #office .files { background: rgba(255, 255, 255, .92); }
+body.frost.frost:not(.hi-contrast) #office .file.on, body.frost.frost:not(.hi-contrast) #office .file:hover, body.frost.frost:not(.hi-contrast) #office .entry:hover, body.frost.frost:not(.hi-contrast) #office .entry:focus-visible { background: #d3e8fa; outline: 1px dotted #2b6fab; }
+body.frost.frost:not(.hi-contrast) #office .start { background: linear-gradient(#ffffff, #d3e8fa) !important; }
+
+/* day */
+body.frost:not(.hi-contrast).day.mech #title { color: #16181d; text-shadow: 2px 0 rgba(94, 173, 232, .39), -2px 0 rgba(255, 255, 255, .90), 0 0 16px #ffffff; }
+body.frost:not(.hi-contrast).day.mech #info { color: #1e6491; text-shadow: 0 0 10px #ffffff, 0 0 4px #ffffff; }
+body.frost:not(.hi-contrast).day.mech #status { background: rgba(255, 255, 255, .93); box-shadow: 0 3px 0 rgba(94, 173, 232, .70); }
+body.frost:not(.hi-contrast).day.mech #status .st,body.frost:not(.hi-contrast).day.mech #statusright,body.frost:not(.hi-contrast).day.mech #testnote { color: #16181d; }
+body.frost:not(.hi-contrast).mech #bar button,body.frost:not(.hi-contrast).mech .pager,body.frost:not(.hi-contrast).mech #guide .bubble { background: #fff; color: #16181d; box-shadow: inset 0 calc(var(--u) * -5) 0 rgba(94, 173, 232, .70); }
+body.frost:not(.hi-contrast).mech #bar button:hover,body.frost:not(.hi-contrast).mech #bar button:focus-visible,body.frost:not(.hi-contrast).mech .pager:hover { background: #6ab2e1; color: #16283c; }
+body.frost:not(.hi-contrast).mech #bar button:hover small,body.frost:not(.hi-contrast).mech #bar button:focus-visible small { color: #16283c; }
+body.frost:not(.hi-contrast).mech #guide .asks button:hover,body.frost:not(.hi-contrast).mech #guide .asks button:focus-visible { background: #6ab2e1; }
+body.frost:not(.hi-contrast).mech #dots i { background: rgba(22, 24, 29, .28); }
+body.frost:not(.hi-contrast).mech #dots i.on { background: #6ab2e1; }
+body.frost:not(.hi-contrast) #cockpit .strut { background: linear-gradient(90deg, #fff, #dfe2e9 62%, #aeb3bf); }
+body.frost:not(.hi-contrast) #cockpit .strut::after { background: repeating-linear-gradient(#6ab2e1 0 calc(var(--u) * 34), transparent 0 calc(var(--u) * 46)); }
+body.frost:not(.hi-contrast) #cockpit .brace { background: linear-gradient(#fff, #cfd3dc); border-bottom: calc(var(--u) * 6) solid #6ab2e1; }
+body.frost:not(.hi-contrast) #cockpit .sill { background: linear-gradient(#fff, #e6e8ee 45%, #b9bec9); }
+body.frost:not(.hi-contrast) #cockpit .sill::before { background: #6ab2e1; }
+body.frost:not(.hi-contrast) #cockpit .readouts { background: #d6e7f5; color: #16283c; }
+body.frost:not(.hi-contrast) #cockpit h4 { color: #1f6998; }
+body.frost:not(.hi-contrast) #cockpit h4 span { color: #b9bec9; }
+body.frost:not(.hi-contrast) #cockpit .gauge .bar { background: rgba(255, 255, 255, .16); }
+body.frost:not(.hi-contrast) #cockpit .gauge i { background: #80bee5; }
+body.frost:not(.hi-contrast) #cockpit .bay { color: #1a577e; }
+body.frost:not(.hi-contrast) #boot { color: #16181d; }
+body.frost:not(.hi-contrast) #boot .door { background: linear-gradient(#fff, #dde0e7); }
+body.frost:not(.hi-contrast) #boot .door.top { border-bottom: calc(var(--u) * 8) solid #6ab2e1; }
+body.frost:not(.hi-contrast) #boot .door.bottom { border-top: calc(var(--u) * 8) solid #6ab2e1; background: linear-gradient(#dde0e7, #fff); }
+body.frost:not(.hi-contrast) #boot .core { background: #d6e7f5; color: #16283c; }
+body.frost:not(.hi-contrast) #boot .seal { background: #6ab2e1; }
+body.frost:not(.hi-contrast) #boot li b { color: #1f6998; }
+body.frost:not(.hi-contrast) #boot .load { background: rgba(255, 255, 255, .16); }
+body.frost:not(.hi-contrast) #boot .load i { background: #80bee5; }
+body.frost:not(.hi-contrast) #boot p { color: #9aa0ac; }
+body.frost:not(.hi-contrast).mech #dots { background: #fff; }
+body.frost:not(.hi-contrast) { --cut: polygon(calc(var(--u) * 18) 0, 100% 0, 100% calc(100% - var(--u) * 18), calc(100% - var(--u) * 18) 100%, 0 100%, 0 calc(var(--u) * 18)); background: #f6fafd; cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='34' height='34'%3E%3Cpath d='M3 3 31 15 17 19 11 31Z' fill='white' stroke='%23ff2430' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E") 3 3, default; }
+body.frost:not(.hi-contrast) #frame button,body.frost:not(.hi-contrast) #frame .tile,body.frost:not(.hi-contrast) .sheet .item { cursor: inherit; }
+body.frost:not(.hi-contrast) #bar button,body.frost:not(.hi-contrast) .pager,body.frost:not(.hi-contrast) #guide .bubble,body.frost:not(.hi-contrast) #dots { background: #ebf3fa; color: #16283c; box-shadow: inset 0 0 0 2px rgba(94, 173, 232, .70), inset 0 0 calc(var(--u) * 20) rgba(94, 173, 232, .39); }
+body.frost:not(.hi-contrast) #bar button small { color: #1a3e5b; }
+body.frost:not(.hi-contrast) #guide .asks button { background: #d7e8f6; color: #16283c; }
+body.frost:not(.hi-contrast) #dots i { background: rgba(37, 87, 128, .35); }
+body.frost:not(.hi-contrast) #dots i.on { background: #3174aa; box-shadow: 0 0 8px rgba(94, 173, 232, .70); }
+body.frost:not(.hi-contrast) #cockpit .strut { background: linear-gradient(90deg, #f4f8fc, #dfecf7 62%, #aecde7); }
+body.frost:not(.hi-contrast) #cockpit .brace { background: linear-gradient(#f4f8fc, #d8e8f6); border-bottom-color: #3174aa; }
+body.frost:not(.hi-contrast) #cockpit .sill { background: linear-gradient(#d8e8f6, #eff6fb 45%, #f9fbfe); }
+body.frost:not(.hi-contrast) #cockpit .bay { color: #224f73; }
+body.frost:not(.hi-contrast) #boot { color: #16283c; }
+body.frost:not(.hi-contrast) #boot .door { background: linear-gradient(#f9fbfe, #e4f0f9); border-color: #3174aa; }
+body.frost:not(.hi-contrast) #boot .door.bottom { background: linear-gradient(#e4f0f9, #f9fbfe); }
+body.frost:not(.hi-contrast) #boot .core { box-shadow: inset 0 0 0 2px rgba(94, 173, 232, .70); background: #eff6fb; }
+body.frost:not(.hi-contrast) .sheet.pick { top: calc(var(--u) * 268); bottom: auto; height: auto; max-height: 70%; left: calc(50% + var(--u) * 40); right: auto; width: max(260px, calc(var(--u) * 500)); background: rgba(243, 248, 252, .95); border: 0; border-radius: 0; clip-path: var(--cut); box-shadow: inset 0 0 0 3px rgba(94, 173, 232, .70), inset 0 0 calc(var(--u) * 34) rgba(94, 173, 232, .42); }
+body.frost:not(.hi-contrast) .sheet.pick header,body.frost:not(.hi-contrast) .sheet.pick footer { display: none; }
+body.frost:not(.hi-contrast) .sheet.pick .list { padding: calc(var(--u) * 18); }
+body.frost:not(.hi-contrast) .sheet.pick .item { justify-content: center; margin: calc(var(--u) * 7) 0; min-height: calc(var(--u) * 66); border-radius: calc(var(--u) * 12); color: #255780; font-weight: 700; font-size: max(16px, calc(var(--u) * 30)); box-shadow: inset 0 0 0 1px rgba(94, 173, 232, .32); }
+body.frost:not(.hi-contrast) .sheet.pick .item.focus,body.frost:not(.hi-contrast) .sheet.pick .item:hover { background: #cae1f3; color: #16283c; box-shadow: inset 0 0 0 3px rgba(94, 173, 232, .70), 0 0 calc(var(--u) * 20) rgba(94, 173, 232, .49); }
+body.frost:not(.hi-contrast) .sheet.pick .item.note { font-size: max(12px, calc(var(--u) * 17)); font-weight: 400; color: #16283c; box-shadow: none; }
+body.frost:not(.hi-contrast).picking #scrim,body.frost:not(.hi-contrast).picking .scrim { background: transparent; }
+body.frost:not(.hi-contrast).picking #dots,body.frost:not(.hi-contrast).picking .pager { opacity: 0; }
+body.frost:not(.hi-contrast) #office { color: #16283c; }
+body.frost:not(.hi-contrast).office { --hi: #80bee5; --lo: #56a8dc; --face: #56a8dc; }
+body.frost:not(.hi-contrast) #office .desk { text-shadow: 0 1px 4px rgba(74, 122, 168, .40), 0 0 8px rgba(74, 122, 168, .40); }
+body.frost:not(.hi-contrast) #office .desk:hover,body.frost:not(.hi-contrast) #office .desk:focus-visible { background: rgba(128, 190, 229, .35); outline: 1px dotted #fff; }
+body.frost:not(.hi-contrast) #office .pic { background: #ebf3fa; box-shadow: inset 0 0 0 2px rgba(94, 173, 232, .70), 0 0 14px rgba(94, 173, 232, .49); }
+body.frost:not(.hi-contrast) #office .win { box-shadow: 0 0 34px rgba(94, 173, 232, .45), 14px 14px 0 rgba(74, 122, 168, .20); }
+body.frost:not(.hi-contrast) #office .win header { background: linear-gradient(90deg, #56a8dc, #80bee5); }
+body.frost:not(.hi-contrast) #office .win header b { text-shadow: 1px 1px 0 rgba(94, 173, 232, .70); }
+body.frost:not(.hi-contrast) #office .files { background: rgba(86, 168, 220, .90); }
+body.frost:not(.hi-contrast) #office .file.on,body.frost:not(.hi-contrast) #office .file:hover { background: #56a8dc; outline: 1px dotted #fff; }
+body.frost:not(.hi-contrast) #office .win footer { color: #1f6998; }
+body.frost:not(.hi-contrast) #office .start { background: linear-gradient(#80bee5, #56a8dc) !important; }
+body.frost:not(.hi-contrast) #office .mode { background: #fff !important; color: #1e6695 !important; box-shadow: 0 0 18px rgba(94, 173, 232, .63); }
+body.frost:not(.hi-contrast) #office .startmenu { box-shadow: 0 0 30px rgba(94, 173, 232, .42); }
+body.frost:not(.hi-contrast) #office .side { color: #1f6998; }
+body.frost:not(.hi-contrast) #office .entry .pic { box-shadow: inset 0 0 0 1px rgba(94, 173, 232, .70); }
+body.frost:not(.hi-contrast) #office .entry:hover,body.frost:not(.hi-contrast) #office .entry:focus-visible { background: #56a8dc; }
+body.frost:not(.hi-contrast) #bar #b-mode { background: #2b6fab; color: #ffffff; }
+body.frost:not(.hi-contrast) #bar #b-mode small,body.frost:not(.hi-contrast) #bar #b-mode .zh { color: #2e6c9e; }
+body.frost:not(.hi-contrast) #senses { background: rgba(86, 168, 220, .90); color: #16283c; }
+body.frost:not(.hi-contrast) #senses .cam { color: #1f6998; }
+body.frost:not(.hi-contrast) #senses.hand .cam { color: #5dff9a; }
+body.frost:not(.hi-contrast) #senses .mic { color: #1f6998; }
+body.frost:not(.hi-contrast) #senses i { background: #5dff9a; }
+
+/* studio */
+body.frost:not(.hi-contrast).flat2d::after { background: repeating-linear-gradient(0deg, rgba(249, 251, 254, .16) 0 1px, transparent 1px 3px); }
+body.frost:not(.hi-contrast) #studio { background: rgba(240, 247, 252, .94); border-left: 2px solid #3174aa; color: #16283c; }
+body.frost:not(.hi-contrast) #studio header { border-bottom: 1px solid rgba(43, 111, 171, .14); }
+body.frost:not(.hi-contrast) #studio h3 { color: #224f73; }
+body.frost:not(.hi-contrast) #studio button { background: #d5e7f5; border: 1px solid rgba(37, 87, 128, .45); }
+body.frost:not(.hi-contrast) #studio button:hover { border-color: #1a3e5b; }
+body.frost:not(.hi-contrast) #studio button.on { background: #4e93cb; border-color: #122a3d; color: #ffffff; }
+body.frost:not(.hi-contrast) #studio button:focus-visible,body.frost:not(.hi-contrast) #studio input:focus-visible,body.frost:not(.hi-contrast) #studio textarea:focus-visible { outline: 2px solid #2b6fab; }
+body.frost:not(.hi-contrast) #studio .range span,body.frost:not(.hi-contrast) #studio .field span { color: #24537a; }
+body.frost:not(.hi-contrast) #studio .range input { accent-color: #3174aa; }
+body.frost:not(.hi-contrast) #studio .field input,body.frost:not(.hi-contrast) #studio textarea { background: #e4f0f9; border: 1px solid rgba(37, 87, 128, .45); }
+body.frost:not(.hi-contrast) #studio .thing.on { border: 1px solid rgba(37, 87, 128, .45); }
+body.frost:not(.hi-contrast) .grip { border: 2px dashed #2b6fab; background: rgba(249, 251, 254, .45); color: #16283c; }
+body.frost:not(.hi-contrast) #intro { background: #020008; }
+body.frost:not(.hi-contrast) #intro p { color: rgba(22, 40, 60, .55); }
+body.frost:not(.hi-contrast).office:not(.flat2d) #office .win { box-shadow: 1px 1px 0 rgba(94, 173, 232, .70), 3px 3px 0 rgba(94, 173, 232, .70), 5px 5px 0 rgba(94, 173, 232, .70), 7px 7px 0 rgba(94, 173, 232, .70), 9px 9px 0 rgba(94, 173, 232, .70), 11px 11px 0 rgba(94, 173, 232, .70),
+  26px 34px 44px rgba(255, 255, 255, .70), 0 0 34px rgba(94, 173, 232, .39); }
+body.frost:not(.hi-contrast).office:not(.flat2d) #office .pic { box-shadow: inset 0 0 0 2px rgba(94, 173, 232, .70), 2px 2px 0 rgba(94, 173, 232, .70), 4px 4px 0 rgba(94, 173, 232, .70), 6px 6px 0 rgba(94, 173, 232, .70), 0 0 14px rgba(94, 173, 232, .49); }
+body.frost:not(.hi-contrast) #trim svg { stroke: #3070a5; }
+
+/* extras */
+body.frost:not(.hi-contrast) #bigclock { color: #16283c; text-shadow: 0 0 14px #ffffff, 0 0 2px #ffffff; }
+body.frost:not(.hi-contrast) #veil { background: #f9fbfe; }
+body.frost:not(.hi-contrast).night::after { background: #f2f7fc; }
+body.frost:not(.hi-contrast) #preview { border: 1px solid #3070a5; background: rgba(245, 249, 253, .90); }
+body.frost:not(.hi-contrast) #preview p { color: #16283c; }
+body.frost:not(.hi-contrast) #rest { background: #f9fbfe; color: #16283c; }
+body.frost:not(.hi-contrast) #rest b { color: #2c6798; }
+body.frost:not(.hi-contrast) #keys { background: rgba(244, 248, 252, .96); border: 1px solid #3070a5; color: #16283c; }
+body.frost:not(.hi-contrast) #keys b { color: #224f73; }
+
+/* people */
+body.frost:not(.hi-contrast) .yp-wrap { background: rgba(249, 251, 254, .78); color: #16283c; }
+body.frost:not(.hi-contrast) .yp { background: #eff6fb; border: 2px solid #3174aa; box-shadow: 0 0 calc(var(--u) * 40) rgba(94, 173, 232, .39), inset 0 0 calc(var(--u) * 30) rgba(94, 173, 232, .17); }
+body.frost:not(.hi-contrast) .yp h2 { color: #2d6a9b; }
+body.frost:not(.hi-contrast) .yp-note { color: #17354e; }
+body.frost:not(.hi-contrast) .yp-btn,body.frost:not(.hi-contrast) .yp-tile,body.frost:not(.hi-contrast) .yp-input { background: #d5e7f5; border: 1px solid rgba(37, 87, 128, .50); }
+body.frost:not(.hi-contrast) .yp-tile.on { background: #96bfe1; border-color: #122a3d; }
+body.frost:not(.hi-contrast) .yp .focus { background: #cae1f3; color: #16283c; box-shadow: 0 0 0 3px rgba(94, 173, 232, .70), 0 0 calc(var(--u) * 20) rgba(94, 173, 232, .49); }
+body.frost:not(.hi-contrast) .yp-tile.carried { border: 2px dashed #2b6fab; }
+body.frost:not(.hi-contrast) .yp-input { background: #e4f0f9; }
+body.frost:not(.hi-contrast) .yp-ghost { background: #d5e7f5; border: 2px solid #3174aa; color: #16283c; }
+
+/* care */
+body.frost:not(.hi-contrast) #care { background: rgba(249, 251, 254, .82); color: #16283c; }
+body.frost:not(.hi-contrast) .care-panel { background: #eaf3fa; border: 1px solid #3070a5; }
+body.frost:not(.hi-contrast) .care-bar progress { accent-color: #3070a5; }
+body.frost:not(.hi-contrast) .care-panel button { color: #16283c; background: #d2e5f5; border: 2px solid #93bde0; }
+body.frost:not(.hi-contrast) .care-panel button:focus { outline: 3px solid #b87900; border-color: #3070a5; }
+
+/* health */
+body.frost:not(.hi-contrast) .hm-box { background: rgba(249, 251, 254, .82); color: #16283c; }
+body.frost:not(.hi-contrast) .hm-panel { background: #eaf3fa; border: 1px solid #3070a5; }
+body.frost:not(.hi-contrast) .hm-panel button { color: #16283c; background: #d2e5f5; border: 2px solid #93bde0; }
+body.frost:not(.hi-contrast) .hm-panel button:focus { outline: 3px solid #b87900; border-color: #3070a5; }
+body.frost:not(.hi-contrast) .hm-row { border-left: 8px solid #4d6f8e; background: rgba(43, 111, 171, .05); }
+body.frost:not(.hi-contrast) .hm-sign { color: #2c3f51; }
+body.frost:not(.hi-contrast) .hm-good { border-color: #2e8a5c; }
+body.frost:not(.hi-contrast) .hm-good .hm-sign { color: #1e9a58; }
+body.frost:not(.hi-contrast) .hm-watch { border-color: #ac770b; }
+body.frost:not(.hi-contrast) .hm-watch .hm-sign { color: #b87900; }
+body.frost:not(.hi-contrast) .hm-bad { border-color: #2c6798; }
+body.frost:not(.hi-contrast) .hm-bad .hm-sign { color: #224f73; }
+body.frost:not(.hi-contrast) .hm-today { border-color: #b87900; background: rgba(184, 121, 0, .14); }
+body.frost:not(.hi-contrast) .hm-dark { fill: #bdcddc; stroke: #4d6f8e; }
+body.frost:not(.hi-contrast) .hm-lit { fill: #927526; }
+body.frost:not(.hi-contrast) .hm-full .hm-dark,body.frost:not(.hi-contrast) .hm-full .hm-lit { stroke: #b85300; }
+body.frost:not(.hi-contrast) .hm-rest { background: rgba(244, 248, 252, .78); border: 1px solid #93bde0; }
+
+/* play */
+body.frost:not(.hi-contrast) #playpanel { background: rgba(249, 251, 254, .72); }
+body.frost:not(.hi-contrast) #playpanel .pbox { background: #ebf3fa; color: #16283c; border: 1px solid #3174aa; }
+body.frost:not(.hi-contrast) #playpanel button { background: #d7e8f6; border: 2px solid #adcde7; }
+body.frost:not(.hi-contrast) #playpanel button.on,body.frost:not(.hi-contrast) #playpanel button:hover { border-color: #2b6fab; background: #74aad7; }
+body.frost:not(.hi-contrast) #playnote { background: #ebf3fa; color: #16283c; border: 1px solid #3174aa; }
+body.frost:not(.hi-contrast) #rest.space { text-shadow: 0 0 14px #ffffff, 0 0 3px #ffffff; }
+
+/* season */
+body.frost:not(.hi-contrast) .season-spring i { background: #0e202f; }
+body.frost:not(.hi-contrast) .season-autumn i { background: #a05e18; }
+body.frost:not(.hi-contrast) .season-autumn i:nth-child(odd) { background: #5899cf; }
+body.frost:not(.hi-contrast) .season-winter i { background: #2b6fab; }
+body.frost:not(.hi-contrast) .season-newyear i { background: #3781be; }
+body.frost:not(.hi-contrast) .season-newyear i:nth-child(3n) { background: #ab7c0d; }
+body.frost:not(.hi-contrast) #season.season-summer i { background: #95b800; box-shadow: 0 0 8px 2px #82a90e; }
+body.frost:not(.hi-contrast) .cardwrap.tea-screen.open,body.frost:not(.hi-contrast).opening .cardwrap.tea-screen.open { background: radial-gradient(ellipse at 50% 40%, #3a2216, #ebf3fa 75%); }
+body.frost:not(.hi-contrast) .cardwrap.tea-screen .card { color: #9a6c1e; }
+body.frost:not(.hi-contrast) .cardwrap.tea-screen .card p { color: #7b633c; }
+body.frost:not(.hi-contrast) .teaload .window { stroke: #7a4a2a; }
+body.frost:not(.hi-contrast) .teaload .window .moon { fill: #a07b18; }
+body.frost:not(.hi-contrast) .teaload .table { fill: #6b3c22; }
+body.frost:not(.hi-contrast) .teaload .pot { fill: #5f9ed1; }
+body.frost:not(.hi-contrast) .teaload .pot .line { stroke: #5f9ed1; }
+body.frost:not(.hi-contrast) .teaload .cup { stroke: #3c7c5b; }
+body.frost:not(.hi-contrast) .teaload .stream { stroke: #986a20; }
+body.frost:not(.hi-contrast) .teaload .tea { fill: #946023; }
+body.frost:not(.hi-contrast) .teaload .vapor path { stroke: #9a6c1e; }
+
+/* access */
+body.frost:not(.hi-contrast) #guidetour { background: rgba(249, 251, 254, .86); color: #16283c; }
+body.frost:not(.hi-contrast) .gt-box { background: #eaf3fa; border: 2px solid #3070a5; }
+body.frost:not(.hi-contrast) .gt-grid svg { color: #b85f00; }
+body.frost:not(.hi-contrast) .gt-nav button { border: 2px solid rgba(43, 111, 171, .35); color: #16283c; }
+body.frost:not(.hi-contrast) .gt-nav button.focus { border-color: #b88a00; background: rgba(184, 138, 0, .18); }
+body.frost:not(.hi-contrast) #cheat { background: rgba(244, 248, 252, .95); border: 1px solid #3070a5; color: #16283c; }
+body.frost:not(.hi-contrast) #cheat svg { color: #b85f00; }
+body.frost:not(.hi-contrast) #soundcap { background: #f9fbfe; border: 1px solid #2b6fab; color: #16283c; }
+body.frost:not(.hi-contrast).laser .handpoint { background: rgba(48, 113, 167, .85); border-color: #2b6fab; box-shadow: 0 0 24px 8px rgba(94, 173, 232, .56); }
+body.frost:not(.hi-contrast) #signname { background: #f9fbfe; border: 1px solid #2b6fab; color: #16283c; }
+body.frost:not(.hi-contrast) .tile.hand-carried { outline: max(2px, calc(var(--u) * 5)) dashed #2b6fab; }
+
+/* pad */
+body.frost:not(.hi-contrast) .pt-body { fill: #d5e7f5; stroke: #255780; }
+body.frost:not(.hi-contrast) .pt-well { fill: #eff6fb; stroke: rgba(37, 87, 128, .60); }
+body.frost:not(.hi-contrast) .pt-knob,body.frost:not(.hi-contrast) .pt-key { fill: #99c1e1; stroke: #122a3d; }
+body.frost:not(.hi-contrast) .pt-knob.lit,body.frost:not(.hi-contrast) .pt-key.lit { fill: #16283c; stroke: #3174aa; }
+body.frost:not(.hi-contrast) .pt-line { stroke: #122a3d; }
+body.frost:not(.hi-contrast) .pt-word { fill: #17354e; }
+body.frost:not(.hi-contrast) .pt-step { border: 1px solid rgba(37, 87, 128, .50); }
+body.frost:not(.hi-contrast) .pt-list p { border: 1px solid rgba(37, 87, 128, .50); }
+body.frost:not(.hi-contrast) .pt-list p.lit { background: #96bfe1; border-color: #2b6fab; }
+body.frost:not(.hi-contrast) #sleepfade { background: #f9fbfe; }
+body.frost:not(.hi-contrast) #guestbadge { color: #16283c; background: #96bfe1; border: 2px solid #122a3d; }

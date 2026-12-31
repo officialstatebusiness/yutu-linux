@@ -1,0 +1,21 @@
+#!/usr/bin/python3 -I
+"""yutu-quick: Yutu quick settings and on-screen displays (desktop/quick-moon/README.md).
+
+-I (isolated): a key press must start fast and must not pick up modules from the current folder.
+Only `yutu-quick daemon` loads GTK; every other command is plain Python.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.environ.get("QUICKMOON_LIB"), "/usr/local/lib/quickmoon", os.path.join(HERE, "..", "lib")):
+    if candidate and os.path.isfile(os.path.join(candidate, "quickmoon", "__init__.py")):
+        sys.path.insert(0, os.path.abspath(candidate))
+        break
+
+# gtk4-layer-shell (which pulls in GTK's own libraries) is loaded by `daemon` itself, right after it has told systemd
+# it is ready: quickmoon/app.py load_layer_shell. Still before GTK, as it must be.
+
+from quickmoon.cli import main  # noqa: E402
+
+sys.exit(main())

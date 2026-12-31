@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-130 -256 260 260" width="512" height="512">
+  <title>Askaroo (flat front view)</title>
+  <!-- Original artwork, original character. Hand-drawn flat front view for Yutu branding.
+       Sizes come from Buddy3D/main.swift enum Dim, colours from enum Col (1 unit = 100 here;
+       y = 0 is the ground, up is negative). Body 1.68 x 1.64, corner 0.44, standing 0.27 up;
+       screen 1.24 x 0.92, corner 0.23, centre 0.93 above the body's bottom; feet 0.42 x 0.18 at
+       x = +-0.44; antenna 0.34 with a 0.115 ball; grille at x = -0.44, light at x = 0.50, y = 0.22.
+       Face from drawFace (screen = 62 x 46 pt, so 2 units per pt): happy eyes at +-12 pt, grin
+       at -9.5 pt. No text. -->
+  <defs>
+    <linearGradient id="screen" x1="0.13" y1="0" x2="0.77" y2="1">
+      <stop offset="0" stop-color="#506483"/>
+      <stop offset="1" stop-color="#16203D"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F7F1E5"/>
+      <stop offset="0.72" stop-color="#F4ECDD"/>
+      <stop offset="1" stop-color="#E6DCC9"/>
+    </linearGradient>
+    <radialGradient id="ballGlow">
+      <stop offset="0" stop-color="#FF8C59" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#FF8C59" stop-opacity="0"/>
+    </radialGradient>
+    <!-- happy eyes: arcs, stroke 3 pt (6 units) -->
+    <path id="eyes" d="M -35 -129 Q -24 -151.5 -13 -129 M 13 -129 Q 24 -151.5 35 -129"
+          fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- grin: flat top, round bottom (outline 3.2 units) -->
+    <path id="grin" d="M -20 -108 L 20 -108 C 19 -80 -19 -80 -20 -108 Z" stroke-linejoin="round"/>
+  </defs>
+
+  <!-- soft ground shadow -->
+  <ellipse cx="0" cy="0" rx="78" ry="4" fill="#0E1420" fill-opacity="0.18"/>
+
+  <!-- legs and feet (foot grey #666669) -->
+  <path d="M -34 -30 L -42 -12 M 34 -30 L 42 -12" stroke="#666669" stroke-width="21" stroke-linecap="round"/>
+  <rect x="-65" y="-18" width="42" height="18" rx="9" fill="#666669"/>
+  <rect x="23" y="-18" width="42" height="18" rx="9" fill="#666669"/>
+
+  <!-- antenna: grey stalk, glowing orange ball -->
+  <path d="M 0 -190 L 0 -224" stroke="#808080" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="0" cy="-233" r="22" fill="url(#ballGlow)"/>
+  <circle cx="0" cy="-233" r="11.5" fill="#FF8C59"/>
+  <circle cx="-3.5" cy="-236.5" r="3.6" fill="#FFF3E6" fill-opacity="0.85"/>
+
+  <!-- cream shell -->
+  <rect x="-84" y="-191" width="168" height="164" rx="44" fill="url(#shell)" stroke="#D8CDB9" stroke-width="2.5"/>
+
+  <!-- dark screen -->
+  <rect x="-62" y="-166" width="124" height="92" rx="23" fill="url(#screen)"/>
+
+  <!-- mint face with its glow. The glow is six wider, faint copies of the face instead of a blur
+       filter, so every SVG renderer (resvg, librsvg and the others) draws the same thing. -->
+  <g stroke="#85F2E0" fill="#85F2E0" stroke-opacity="0.075" fill-opacity="0.075">
+    <use href="#eyes" stroke-width="21"/> <use href="#grin" stroke-width="18"/>
+    <use href="#eyes" stroke-width="18"/> <use href="#grin" stroke-width="15"/>
+    <use href="#eyes" stroke-width="15.5"/> <use href="#grin" stroke-width="12.5"/>
+    <use href="#eyes" stroke-width="13"/> <use href="#grin" stroke-width="10"/>
+    <use href="#eyes" stroke-width="11"/> <use href="#grin" stroke-width="8"/>
+    <use href="#eyes" stroke-width="9"/> <use href="#grin" stroke-width="6"/>
+  </g>
+  <g stroke="#85F2E0" fill="#85F2E0">
+    <use href="#eyes" stroke-width="6"/>
+    <use href="#grin" stroke-width="3.2"/>
+  </g>
+
+  <!-- chin: speaker grille on the left, power light on the right -->
+  <g fill="#B0AA9D">
+    <rect x="-58.5" y="-57.8" width="29" height="3.2" rx="1.6"/>
+    <rect x="-58.5" y="-51.1" width="29" height="4.2" rx="2.1"/>
+    <rect x="-58.5" y="-43.4" width="29" height="3.2" rx="1.6"/>
+  </g>
+  <circle cx="50" cy="-49" r="3.6" fill="#59D980"/>
+</svg>

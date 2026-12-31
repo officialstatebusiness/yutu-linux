@@ -1,0 +1,66 @@
+/* Look studio, start-up and the looks it can turn on */
+body.tinted #wall, body.tinted #coderain, body.tinted #cockpit, body.tinted #title, body.tinted #bar, body.tinted #status,
+body.tinted #dots, body.tinted #office, body.tinted .pager, body.tinted #guide .bubble { filter: hue-rotate(var(--hue)); }
+body.core #wall { opacity: var(--wallbright, .55); }
+body.core.office #wall { opacity: calc(var(--wallbright, .55) * .76); }
+body.no-wall #wall { display: none; }
+#coderain { position: fixed; inset: 0; width: 100%; height: 100%; opacity: var(--wallbright, .55); pointer-events: none; }
+#deco { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 4; }
+body.flat2d::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 5;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.16) 0 1px, transparent 1px 3px); }
+
+#studio { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 92vw); z-index: 60; display: flex; flex-direction: column;
+  background: rgba(14, 4, 8, .94); border-left: 2px solid #ff2430; color: #ffe9ea; font: 14px/1.4 system-ui, sans-serif; cursor: default; }
+#studio header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid rgba(255,255,255,.14); }
+#studio h2 { margin: 0; font-size: 18px; }
+#studio h3 { margin: 16px 0 8px; font-size: 12px; letter-spacing: .12em; text-transform: uppercase; color: #ff6a74; }
+#studio .scroll { overflow-y: auto; padding: 0 16px 24px; }
+#studio .group { display: flex; flex-wrap: wrap; gap: 6px; }
+#studio button { background: #2a0a10; color: inherit; border: 1px solid rgba(255,90,100,.45); border-radius: 7px; padding: 7px 11px; font: inherit; }
+#studio button:hover { border-color: #ff8a90; }
+#studio button.on { background: #d5101e; border-color: #ffb0b4; color: #fff; }
+#studio button:focus-visible, #studio input:focus-visible, #studio textarea:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+#studio .range, #studio .field { display: flex; flex-basis: 100%; align-items: center; gap: 10px; }
+#studio .range span, #studio .field span { width: 108px; flex: none; color: #d09094; }
+#studio .range input { flex: 1; accent-color: #ff2430; }
+#studio .field input, #studio textarea { flex: 1; min-width: 0; background: #1c0508; color: inherit; border: 1px solid rgba(255,90,100,.45); border-radius: 7px; padding: 7px 9px; font: inherit; }
+#studio .thing { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+#studio .thing.on { padding: 8px; border: 1px solid rgba(255,90,100,.45); border-radius: 9px; }
+.grip { position: fixed; width: 34px; height: 34px; margin: -17px 0 0 -17px; z-index: 55; border-radius: 50%; border: 2px dashed #fff;
+  background: rgba(0,0,0,.45); color: #fff; display: flex; align-items: center; justify-content: center; font: 600 13px system-ui; cursor: grab; touch-action: none; }
+
+#intro { position: fixed; inset: 0; z-index: 100; background: #020008; transition: opacity .6s; }
+#intro video, #intro canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+#intro p { position: absolute; right: 22px; bottom: 14px; margin: 0; color: rgba(255,255,255,.55); font: 13px system-ui, sans-serif; }
+#intro.gone { opacity: 0; pointer-events: none; }
+
+/* skins */
+body.noframe #cockpit .strut, body.noframe #cockpit .brace, body.noframe #cockpit .sill { display: none; }
+
+/* 3D depth on the office desktop: windows are solid slabs that lean with the pointer */
+body.office:not(.flat2d):not(.no-motion) #office .win, body.office:not(.flat2d):not(.no-motion) #office .startmenu {
+  transform: perspective(1100px) rotateY(calc((var(--leanx, 0) * 7deg - 5deg) * var(--deep, .7))) rotateX(calc((var(--leany, 0) * -5deg + 2deg) * var(--deep, .7)));
+  transition: transform .25s ease-out; }
+body.office:not(.flat2d) #office .win { box-shadow: 1px 1px 0 #8a0815, 3px 3px 0 #74060f, 5px 5px 0 #60040c, 7px 7px 0 #4d030a, 9px 9px 0 #3b0208, 11px 11px 0 #2b0106,
+  26px 34px 44px rgba(0,0,0,.7), 0 0 34px rgba(255,36,48,.55); }
+body.office:not(.flat2d) #office .pic { box-shadow: inset 0 0 0 2px #ff2430, 2px 2px 0 #74060f, 4px 4px 0 #4d030a, 6px 6px 0 #2b0106, 0 0 14px rgba(255,36,48,.7); }
+
+/* frames that go with the layouts */
+#trim { position: fixed; inset: 0; pointer-events: none; }
+body.tinted #trim { filter: hue-rotate(var(--hue)); }
+body.office #trim, body.at-desktop #trim { display: none; }
+#trim svg { width: 100%; height: 100%; fill: none; stroke: #ff2a38; vector-effect: non-scaling-stroke; }
+#trim .turn, #trim .back, #trim .sweep { transform-origin: 800px 440px; animation: trim-turn 40s linear infinite; }
+#trim .back { animation-duration: 70s; animation-direction: reverse; }
+#trim .sweep { animation-duration: 7s; }
+#trim .run { animation: trim-run 2s linear infinite; }
+#trim .breathe { animation: trim-breathe 3s ease-in-out infinite alternate; }
+@keyframes trim-turn { to { transform: rotate(360deg); } }
+@keyframes trim-run { to { transform: translateY(50px); } }
+@keyframes trim-breathe { to { opacity: .15; } }
+body.no-motion #trim * { animation: none; }
+/* background-only view: everything but the background and its effects steps aside */
+body.showcase > *:not(#wall):not(#coderain):not(#backdrop), body.showcase > *:not(#wall):not(#coderain):not(#backdrop) * { visibility: hidden !important; }
+body.showcase { cursor: none; }
+#warp { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 80; }
+body.tinted #warp { filter: hue-rotate(var(--hue)); }

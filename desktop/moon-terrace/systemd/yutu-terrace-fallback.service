@@ -1,0 +1,11 @@
+[Unit]
+Description=Bring the desktop up when the Yutu game menu cannot start
+Documentation=file:///usr/local/bin/yutu-terrace
+# Started only by OnFailure= of yutu-terrace.service, after three crashes within a minute.
+
+[Service]
+# --live: only the home in use changes. The saved one stays, so the next login still starts where the owner chose.
+# The bar it starts gets a unit of its own (moonmirror/home.py), so it stays when this one-shot ends. The notice
+# comes from there too.
+Type=oneshot
+ExecStart=/usr/local/bin/moonmirror home desktop --live

@@ -1,0 +1,34 @@
+/* Yutu login screen colours: the Yuehua look (the default look, desktop/moon-mirror look.py SCHEMA).
+ *
+ * The login screen shows before anyone logs in, so it cannot read a person's look. It ships these
+ * colours, then loads /etc/greetd/yutu-greeter-colors.css (if it exists) on top: any @define-color there
+ * replaces the one here. The first block uses the same names Moon Mirror writes to
+ * ~/.config/gtk-4.0/gtk.css, so a copy of that file already recolours the main roles.
+ * The yutu_* roles are docs/DESIGN.md 2.4; most are worked out from the first block, so they follow it.
+ * Dark looks should also set yutu_raised / yutu_overlay (they lighten instead of darken); Moon Mirror does.
+ */
+
+/* Moon Mirror names (render.py gtk_css), Yuehua values */
+@define-color window_bg_color #F3F8FD;
+@define-color window_fg_color #16283C;
+@define-color accent_color #3A8AC7;
+@define-color accent_bg_color #DCEBFA;
+@define-color destructive_bg_color #B23A33;
+
+/* roles (DESIGN.md 2.4) */
+@define-color yutu_canvas @window_bg_color;
+@define-color yutu_text @window_fg_color;
+@define-color yutu_primary @accent_color;
+@define-color yutu_primary_strong @accent_bg_color;
+@define-color yutu_danger @destructive_bg_color;
+@define-color yutu_raised mix(@window_bg_color, #000000, 0.06);   /* #E4E9EE, render darken 6% */
+@define-color yutu_overlay mix(@window_bg_color, #000000, 0.10);  /* #DBDFE4, render darken 10% */
+@define-color yutu_muted #4C6178;       /* colors.muted */
+@define-color yutu_secondary #2B6FAB;   /* colors.accent2 */
+@define-color yutu_highlight #39739F;   /* colors.accent3: the seal */
+
+/* Still sky: the moonglow wallpaper's own gradient (desktop/moon-mirror/share/wallpapers/moonglow.svg,
+   #FFFFFF / #EEF6FD / #D8EAFA). Moon Mirror writes these three per look (dark looks darken the top). */
+@define-color yutu_sky_top mix(@window_bg_color, #FFFFFF, 0.4);
+@define-color yutu_sky_mid mix(@window_bg_color, @accent_bg_color, 0.3);
+@define-color yutu_sky_low mix(@window_bg_color, @accent_bg_color, 0.9);

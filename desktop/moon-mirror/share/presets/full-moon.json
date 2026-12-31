@@ -1,0 +1,31 @@
+{
+  "name": "Full Moon",
+  "colors": {
+    "background": "#0E1420",
+    "surface": "#1F4E8C",
+    "text": "#F4F1EA",
+    "muted": "#C9CED6",
+    "accent": "#6E9BD1",
+    "accent2": "#5FA37E",
+    "accent3": "#B87333",
+    "urgent": "#B23A33"
+  },
+  "wallpaper": {
+    "kind": "image",
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png",
+    "fit": "cover"
+  },
+  "windows": {
+    "rounding": 12,
+    "border_colors": [
+      "#1F4E8C",
+      "#6E9BD1",
+      "#5FA37E"
+    ],
+    "inactive_border": "#C9CED633",
+    "shadow": true,
+    "shadow_range": 10,
+    "shadow_color": "#0E1420CC"
+  },
+  "version": 1
+}

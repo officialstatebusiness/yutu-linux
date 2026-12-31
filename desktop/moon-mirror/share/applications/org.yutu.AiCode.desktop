@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=AI Code
+GenericName=AI Coding Assistant
+Comment=Open an AI coding assistant in a terminal in ~/Projects (first start offers to install it)
+Exec=yutu-ai here --window
+Icon=org.yutu.AiCode
+StartupWMClass=org.yutu.AiCode
+Terminal=false
+Categories=Development;
+Keywords=ai;code;coding;assistant;programming;project;terminal;claude;
+StartupNotify=false
+Actions=Doctor;
+
+[Desktop Action Doctor]
+Name=Check coding tools
+Exec=yutu-ai doctor --window

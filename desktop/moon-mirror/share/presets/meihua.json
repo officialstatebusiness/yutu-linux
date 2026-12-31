@@ -1,0 +1,65 @@
+{
+  "name": "Meihua 梅花",
+  "colors": {
+    "background": "#F1E9E1",
+    "surface": "#3A2A2C",
+    "text": "#231A1B",
+    "muted": "#7A6A68",
+    "accent": "#2B2321",
+    "accent2": "#C9A34A",
+    "accent3": "#C8385A",
+    "urgent": "#B2263A"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "plum-fall",
+    "fps": 24,
+    "speed": 0.8,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "islands",
+    "height": 34,
+    "opacity": 0.9,
+    "left": [
+      "yutu",
+      "workspaces"
+    ],
+    "center": [
+      "clock"
+    ],
+    "right": [
+      "media",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "tea"
+  },
+  "windows": {
+    "gaps_in": 6,
+    "gaps_out": 16,
+    "border_size": 2,
+    "rounding": 12,
+    "border_colors": [
+      "#C8385A",
+      "#C9A34A"
+    ],
+    "border_angle": 135,
+    "inactive_border": "#7A6A6844",
+    "inactive_opacity": 0.98,
+    "blur": false,
+    "shadow": true,
+    "shadow_range": 18,
+    "shadow_color": "#3A2A2C33"
+  },
+  "animations": {
+    "style": "drift",
+    "speed": 1.0
+  },
+  "fonts": {
+    "title": "Zhi Mang Xing"
+  },
+  "version": 1
+}

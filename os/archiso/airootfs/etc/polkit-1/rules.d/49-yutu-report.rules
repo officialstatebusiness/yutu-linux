@@ -1,0 +1,47 @@
+// Yutu live ISO only (this file is not copied to the installed system).
+//
+// "Save a report" (tea/bin/yutu-report) writes its file into the folder
+// "Yutu reports" on the start-up stick. udisks already lets the user of the
+// active session mount USB drives. These rules also allow it when the click is
+// started from a user service (the dock), where the session may not be known,
+// so a password window never shows. Narrow: only mounting, only the live user
+// "yutu" (who may use sudo without a password on the live ISO anyway), and only
+// these two FAT partitions:
+//
+// 1. The reports partition (preferred): MBR partition 3, type 0x0C (FAT32 LBA),
+//    label YUTUREPORTS, that vm/add-yutu-reports-part.sh adds after the ISO
+//    written with dd, so other computers show it by themselves. Only on the disk
+//    Yutu started from (see below).
+// 2. The stick's EFI partition (fallback): on a stick written from the ISO with
+//    dd it is partition 2, MBR type 0xEF, label ARCHISO_EFI.
+// Both only on the disk Yutu started from: report-on-boot-stick.sh checks that
+// the partition's disk is the one under /run/archiso/bootmnt (or the one disk
+// with the ISO's archisosearchuuid=). The same labels on any other drive get
+// udisks' normal rules.
+var YUTU_REPORT_MOUNT = ["org.freedesktop.udisks2.filesystem-mount",
+                         "org.freedesktop.udisks2.filesystem-mount-system",
+                         "org.freedesktop.udisks2.filesystem-mount-other-seat"];
+var YUTU_REPORT_ON_BOOT_STICK = "/usr/local/share/yutu/report-on-boot-stick.sh";
+
+polkit.addRule(function (action, subject) {
+    if (YUTU_REPORT_MOUNT.indexOf(action.id) < 0 || subject.user != "yutu" ||
+        action.lookup("id.type") != "vfat") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var label = action.lookup("id.label");
+    var type = action.lookup("partition.type");
+    if (!(label == "YUTUREPORTS" && type == "0x0c") && !(label == "ARCHISO_EFI" && type == "0xef")) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var device = action.lookup("device");
+    if (!device || !/^\/dev\/[A-Za-z0-9_-]+$/.test(device)) {
+        return polkit.Result.NOT_HANDLED;
+    }
+    try {
+        // Throws when the script exits non-zero (not the start-up disk) or fails.
+        polkit.spawn(["/bin/sh", YUTU_REPORT_ON_BOOT_STICK, device]);
+        return polkit.Result.YES;
+    } catch (e) {
+        return polkit.Result.NOT_HANDLED;
+    }
+});

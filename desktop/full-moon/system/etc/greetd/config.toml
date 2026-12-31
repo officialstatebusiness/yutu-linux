@@ -1,0 +1,15 @@
+# Yutu OS - greetd login (Full Moon session)
+# yutu-greeter-session shows the graphical login screen (yutu-greeter in cage). If that cannot
+# start, it hands over to the text login (tuigreet) on the same screen, so login always works.
+# Force the text login once: add  yutu.greeter=text  to the kernel command line.
+# Login screen settings: /etc/greetd/yutu-greeter.toml.
+# The "greeter" user is created by the greetd package.
+# Previous text-only login (to go back, put this line in place of the command below):
+#   command = "tuigreet --time --remember --remember-session --asterisks --greeting 'Yutu' --sessions /usr/share/wayland-sessions --cmd start-hyprland"
+
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/local/bin/yutu-greeter-session"
+user = "greeter"

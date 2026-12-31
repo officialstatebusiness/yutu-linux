@@ -1,0 +1,6 @@
+/* Yutu OS - GTK 4 / libadwaita accent: soft light blue on white (Yuehua).
+ * accent_bg_color fills buttons and selections; accent_color is the deeper
+ * blue used for text and links on white (easier to read). */
+@define-color accent_bg_color #DCEBFA;
+@define-color accent_fg_color #16283C;
+@define-color accent_color #3A8AC7;

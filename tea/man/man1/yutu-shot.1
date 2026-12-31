@@ -1,0 +1,37 @@
+.TH "YUTU-SHOT" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-shot \- take a screenshot
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-shot screen|area|window [\-\-delay N] [\-\-no\-copy] [\-\-no\-notify] [\-\-stdout]
+.fi
+.RE
+.SH "DESCRIPTION"
+The picture is saved as a PNG in Pictures/Screenshots and copied to the clipboard; a notification shows it, and clicking the notification opens it. Esc while choosing an area cancels. Nothing runs until a key is pressed.
+.SH "COMMANDS"
+.TP
+\fBscreen\fR
+the screen the pointer is on (Print).
+.TP
+\fBarea\fR
+drag to choose part of the screen (SUPER + SHIFT + S, SHIFT + Print).
+.TP
+\fBwindow\fR
+the window in focus (ALT + Print).
+.SH "OPTIONS"
+.TP
+\fB\-\-delay N\fR
+wait N seconds first (0 to 99).
+.TP
+\fB\-\-no\-copy\fR
+do not copy it to the clipboard.
+.TP
+\fB\-\-no\-notify\fR
+no notification.
+.TP
+\fB\-\-stdout\fR
+print the path only.
+.TP
+\fB\-\-help\fR
+show the help.

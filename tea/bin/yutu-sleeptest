@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# yutu-sleeptest - check that sleep and wake work many times in a row (opt-in, run by hand only).
+#
+#   sudo yutu-sleeptest --yes [--cycles N] [--sleep S]
+#
+# Puts the machine to sleep for S seconds (default 20) with rtcwake, wakes it, and after every
+# wake looks in the kernel log for graphics driver errors and checks the graphics cards still
+# answer. Default 10 cycles. Stops at the first failure. Log: /var/log/yutu-sleeptest.log
+#
+# Why: on laptops with a separate graphics card, sleep and wake with the maker's driver can hang
+# or lose the picture, and 2026 reports conflict (driver README, "Configuring Power Management
+# Support"). Test many cycles before trusting it. Never run it in a virtual machine (a VM's sleep
+# can hang the VM) or with unsaved work open.
+set -u
+PROG=yutu-sleeptest
+CYCLES=10 SLEEP=20 YES=0
+LOG=${YUTU_SLEEPTEST_LOG:-/var/log/yutu-sleeptest.log}
+DRM=${YUTU_SLEEPTEST_DRM:-/sys/class/drm}
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+say() { printf '%s\n' "$*" | tee -a "$LOG"; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --yes) YES=1 ;;
+        --cycles) CYCLES=${2:-}; shift ;;
+        --sleep) SLEEP=${2:-}; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "$PROG: unknown option $1" >&2; usage >&2; exit 2 ;;
+    esac
+    shift
+done
+[[ "$CYCLES" =~ ^[0-9]+$ && "$CYCLES" -ge 1 && "$CYCLES" -le 200 ]] || { echo "$PROG: --cycles 1..200" >&2; exit 2; }
+[[ "$SLEEP" =~ ^[0-9]+$ && "$SLEEP" -ge 10 && "$SLEEP" -le 600 ]] || { echo "$PROG: --sleep 10..600 seconds" >&2; exit 2; }
+if (( ! YES )); then
+    echo "$PROG: this puts the machine to sleep $CYCLES times. Save your work, then run: sudo $PROG --yes"
+    exit 2
+fi
+if [[ -z "${YUTU_SLEEPTEST_FAKE:-}" ]]; then
+    [[ $EUID -eq 0 ]] || { echo "$PROG: needs admin rights: sudo $PROG --yes" >&2; exit 1; }
+    if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then
+        echo "$PROG: refusing to run in a virtual machine" >&2; exit 1
+    fi
+fi
+command -v rtcwake >/dev/null 2>&1 || { echo "$PROG: rtcwake (util-linux) not found" >&2; exit 1; }
+# Without the kernel log every cycle would read "ok" whatever the driver said.
+command -v journalctl >/dev/null 2>&1 || { echo "$PROG: journalctl not found, so wake errors cannot be seen" >&2; exit 1; }
+
+cards() { local c; for c in "$DRM"/card[0-9]*; do [[ -e "$c/device/vendor" ]] && printf '%s ' "${c##*/}"; done; }
+before=$(cards)
+say "$(date '+%F %T') $PROG: $CYCLES cycles of ${SLEEP}s; graphics cards: ${before:-none}"
+for ((i = 1; i <= CYCLES; i++)); do
+    since=$(date '+%F %T')
+    if ! rtcwake -m mem -s "$SLEEP" >/dev/null 2>&1; then
+        say "cycle $i: FAILED - the machine did not go to sleep (rtcwake error)"; exit 1
+    fi
+    sleep 3                                   # let drivers settle after waking
+    if ! kern=$(journalctl -k --since "$since" --no-pager -q 2>&1); then
+        say "cycle $i: STOPPED - the kernel log could not be read, so graphics errors cannot be checked: ${kern%%$'\n'*}"
+        exit 1
+    fi
+    errors=$(printf '%s\n' "$kern" \
+             | grep -Ei 'NVRM: (Xid|GPU has fallen|failed)|amdgpu.*(ring .* timeout|GPU reset)|i915.*GPU HANG|suspend.*fail' || true)
+    after=$(cards)
+    if [[ -n "$errors" ]]; then
+        say "cycle $i: FAILED - graphics errors after wake:"; say "$errors"; exit 1
+    fi
+    if [[ "$after" != "$before" ]]; then
+        say "cycle $i: FAILED - graphics cards before: '$before' after: '$after'"; exit 1
+    fi
+    say "cycle $i: ok"
+done
+say "$(date '+%F %T') $PROG: all $CYCLES cycles woke cleanly"

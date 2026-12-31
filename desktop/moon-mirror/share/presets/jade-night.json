@@ -1,0 +1,63 @@
+{
+  "name": "Jade Night",
+  "colors": {
+    "background": "#06130E",
+    "surface": "#2F6B4F",
+    "text": "#E9F5EE",
+    "muted": "#9DB8A9",
+    "accent": "#5FA37E",
+    "accent2": "#9CCFC6",
+    "accent3": "#D9A15A",
+    "urgent": "#B23A33"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "jade-rain",
+    "fps": 24,
+    "speed": 0.7,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "pill",
+    "position": "bottom",
+    "center": [
+      "workspaces"
+    ],
+    "left": [
+      "yutu",
+      "moonphase"
+    ],
+    "right": [
+      "clock",
+      "power",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ]
+  },
+  "windows": {
+    "rounding": 16,
+    "border_colors": [
+      "#2F6B4F",
+      "#5FA37E",
+      "#9CCFC6"
+    ],
+    "border_angle": 90,
+    "inactive_border": "#C9CED633",
+    "shadow": true,
+    "shadow_range": 10,
+    "shadow_color": "#0E1420CC"
+  },
+  "animations": {
+    "style": "drift"
+  },
+  "widgets": {
+    "show": [
+      "moon",
+      "note"
+    ],
+    "corner": "top-left"
+  },
+  "version": 1
+}

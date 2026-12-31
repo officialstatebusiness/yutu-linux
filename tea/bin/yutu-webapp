@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""yutu-webapp - keep a website as its own app, with its own window and its own sign-ins.
+
+    yutu-webapp add NAME URL      add it to the app list (e.g. yutu-webapp add Mail https://mail.example.org)
+    yutu-webapp list              the ones added
+    yutu-webapp open NAME         open its window (what the app list runs)
+    yutu-webapp remove NAME [--forget]
+                                  take it off the app list; --forget also deletes its sign-ins and saved data
+
+Each one gets an entry in the app list and the dock, its own window (no tabs, no address bar) and its own
+storage, so signing in to one does not sign in the browser or the others. A link to another site opens in the
+normal web browser. When the web view is not installed, the site opens in the normal browser instead and the
+tool says so.
+
+Off by default: nothing exists until the owner adds one (docs/ROADMAP.md "Extra features",
+stage B item 5). Files: ~/.config/yutu/webapps/ID.json, ~/.local/share/applications/yutu-webapp-ID.desktop,
+~/.local/share/yutu/webapps/ID/ (sign-ins and saved data). The window needs the web view package
+(webkitgtk-6.0, Arch extra). Cost: nothing runs until a window is opened; it ends when that window is closed.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+WIDTH, HEIGHT = 1100, 760          # fits a 1366 x 768 laptop screen with the bar; never the whole desktop
+
+
+def _home(environ):
+    return environ.get("HOME", "/tmp")
+
+
+def config_dir(environ=os.environ):
+    return os.path.join(environ.get("XDG_CONFIG_HOME") or os.path.join(_home(environ), ".config"), "yutu", "webapps")
+
+
+def data_home(environ=os.environ):
+    return environ.get("XDG_DATA_HOME") or os.path.join(_home(environ), ".local", "share")
+
+
+def entry_path(app_id, environ=os.environ):
+    return os.path.join(data_home(environ), "applications", "yutu-webapp-%s.desktop" % app_id)
+
+
+def storage_dir(app_id, environ=os.environ):
+    return os.path.join(data_home(environ), "yutu", "webapps", app_id)
+
+
+def make_id(name):
+    """'My Mail!' -> 'my-mail'. Letters and digits of any script are kept."""
+    s = re.sub(r"[^\w]+", "-", name.strip().lower(), flags=re.UNICODE).strip("-_")
+    return s[:40] or "site"
+
+
+def clean_url(url):
+    """The URL to open, or ValueError with a plain reason. A bare 'example.org' gets https://."""
+    url = url.strip()
+    if url and "://" not in url:
+        url = "https://" + url
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http"):
+        raise ValueError("only web addresses (https://...) can be an app")
+    if not parts.hostname or "." not in parts.hostname and parts.hostname != "localhost":
+        raise ValueError("%r is not a web address" % url)
+    if any(c in url for c in "\n\r\t \"'`$\\"):
+        raise ValueError("the address has spaces or quotes in it")
+    return url
+
+
+def same_site(a, b):
+    """Is b on the site of a (the same host, or one of its subdomains, or the other way round)?"""
+    ha, hb = (urlsplit(a).hostname or "").lower(), (urlsplit(b).hostname or "").lower()
+    strip = lambda h: h[4:] if h.startswith("www.") else h  # noqa: E731
+    ha, hb = strip(ha), strip(hb)
+    return bool(ha) and (ha == hb or hb.endswith("." + ha) or ha.endswith("." + hb))
+
+
+def load_all(environ=os.environ):
+    out = []
+    d = config_dir(environ)
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for n in names:
+        if n.endswith(".json"):
+            try:
+                with open(os.path.join(d, n), encoding="utf-8") as f:
+                    app = json.load(f)
+                if isinstance(app, dict) and app.get("id") and app.get("url"):
+                    out.append(app)
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def find(word, environ=os.environ):
+    word_id = make_id(word)
+    for app in load_all(environ):
+        if app["id"] == word_id or app.get("name", "").lower() == word.strip().lower():
+            return app
+    return None
+
+
+def desktop_entry(app):
+    name = app["name"].replace("\n", " ")
+    return "\n".join([
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=%s" % name,
+        "Comment=%s as its own app" % urlsplit(app["url"]).hostname,
+        "Exec=yutu-webapp open %s" % app["id"],
+        "Icon=web-browser",
+        "Terminal=false",
+        "Categories=Network;WebBrowser;",
+        "StartupWMClass=org.yutu.WebApp.%s" % app["id"].replace("-", "_"),
+        "X-Yutu-WebApp=%s" % app["id"],
+        "",
+    ])
+
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def add(name, url, environ=os.environ, out=print):
+    if not name.strip():
+        out("yutu-webapp: give it a name, e.g. yutu-webapp add Mail https://mail.example.org")
+        return 2
+    try:
+        url = clean_url(url)
+    except ValueError as e:
+        out("yutu-webapp: %s" % e)
+        return 2
+    app_id = make_id(name)
+    if find(name, environ) or os.path.exists(os.path.join(config_dir(environ), app_id + ".json")):
+        out("yutu-webapp: there is already one called %s. Remove it first, or pick another name." % name.strip())
+        return 1
+    app = {"id": app_id, "name": name.strip(), "url": url}
+    _write(os.path.join(config_dir(environ), app_id + ".json"), json.dumps(app, indent=1) + "\n")
+    _write(entry_path(app_id, environ), desktop_entry(app))
+    out("Added %s. It is in the app list now; it opens %s in its own window." % (app["name"], url))
+    return 0
+
+
+def remove(word, forget=False, environ=os.environ, out=print):
+    app = find(word, environ)
+    if not app:
+        out("yutu-webapp: no web app called %s (yutu-webapp list shows them)" % word)
+        return 1
+    for p in (entry_path(app["id"], environ), os.path.join(config_dir(environ), app["id"] + ".json")):
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+    store = storage_dir(app["id"], environ)
+    if forget:
+        shutil.rmtree(store, ignore_errors=True)
+        out("Removed %s and its sign-ins." % app["name"])
+    else:
+        note = " Its sign-ins are kept in %s; add --forget to delete them." % store if os.path.isdir(store) else ""
+        out("Removed %s from the app list.%s" % (app["name"], note))
+    return 0
+
+
+def open_in_browser(url, run=subprocess.run):
+    try:
+        run(["xdg-open", url], check=False)
+        return True
+    except OSError:
+        return False
+
+
+def open_window(app, environ=os.environ, out=print):
+    """The app's own window. Without the web view it opens in the normal browser and says why."""
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("WebKit", "6.0")
+        from gi.repository import Gtk, WebKit
+    except (ImportError, ValueError):
+        out("yutu-webapp: the web view is not installed (webkitgtk-6.0), so %s opens in the web browser."
+            % app["name"])
+        return 0 if open_in_browser(app["url"]) else 1
+    store = storage_dir(app["id"], environ)
+    os.makedirs(store, exist_ok=True)
+    gtk_app = Gtk.Application(application_id="org.yutu.WebApp.%s" % app["id"].replace("-", "_"))
+
+    def on_policy(_view, decision, kind):
+        if kind != WebKit.PolicyDecisionType.NAVIGATION_ACTION and kind != WebKit.PolicyDecisionType.NEW_WINDOW_ACTION:
+            return False
+        uri = decision.get_navigation_action().get_request().get_uri()
+        if uri.startswith(("http://", "https://")) and not same_site(app["url"], uri):
+            decision.ignore()
+            open_in_browser(uri)
+            return True
+        return False
+
+    def activate(a):
+        win = Gtk.ApplicationWindow(application=a, title=app["name"])
+        win.set_default_size(WIDTH, HEIGHT)
+        session = WebKit.NetworkSession.new(os.path.join(store, "data"), os.path.join(store, "cache"))
+        view = WebKit.WebView(network_session=session)
+        view.connect("decide-policy", on_policy)
+        view.connect("notify::title", lambda v, _p: win.set_title(v.get_title() or app["name"]))
+        view.load_uri(app["url"])
+        win.set_child(view)
+        win.present()
+
+    gtk_app.connect("activate", activate)
+    return gtk_app.run([sys.argv[0]])
+
+
+def main(argv, environ=os.environ, out=print):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        out(__doc__.strip())
+        return 0 if argv else 2
+    verb, rest = argv[0], argv[1:]
+    if verb == "add" and len(rest) >= 2:
+        return add(" ".join(rest[:-1]), rest[-1], environ, out)
+    if verb == "list" and not rest:
+        apps = load_all(environ)
+        for a in apps:
+            out("%-20s %s" % (a["name"], a["url"]))
+        if not apps:
+            out("No web apps yet. Add one: yutu-webapp add NAME URL")
+        return 0
+    if verb == "remove" and rest:
+        forget = "--forget" in rest
+        return remove(" ".join(w for w in rest if w != "--forget"), forget, environ, out)
+    if verb == "open" and rest:
+        app = find(" ".join(rest), environ)
+        if not app:
+            out("yutu-webapp: no web app called %s" % " ".join(rest))
+            return 1
+        return open_window(app, environ, out)
+    out("usage: yutu-webapp add NAME URL | list | open NAME | remove NAME [--forget]")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

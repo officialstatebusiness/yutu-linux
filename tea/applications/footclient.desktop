@@ -1,0 +1,12 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name for every user: the
+# live user and the installed system alike, and users added later, with no per-user copy to go stale).
+# Hidden: the client half of the terminal's server mode; Yutu does not run the server, so it would not open.
+Type=Application
+Name=Terminal Client
+Exec=footclient
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+NoDisplay=true

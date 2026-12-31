@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Moon Mirror launcher: finds the moonmirror package and runs its command line."""
+import ctypes
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.environ.get("MOONMIRROR_LIB"), "/usr/local/lib/moonmirror",
+                  os.path.join(HERE, "..", "lib")):
+    if candidate and os.path.isfile(os.path.join(candidate, "moonmirror", "__init__.py")):
+        sys.path.insert(0, os.path.abspath(candidate))
+        if candidate.endswith("lib") and "MOONMIRROR_SHARE" not in os.environ and \
+                os.path.isdir(os.path.join(candidate, "..", "share", "presets")):
+            os.environ["MOONMIRROR_SHARE"] = os.path.abspath(os.path.join(candidate, "..", "share"))
+        break
+
+# The desk and the pointer overlay need gtk4-layer-shell loaded before GTK (same rule as Askaroo's launcher).
+if len(sys.argv) > 1 and sys.argv[1] in ("desk", "pointer") and sys.platform.startswith("linux"):
+    for name in ("libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            break
+        except OSError:
+            continue
+
+from moonmirror.cli import main  # noqa: E402
+
+sys.exit(main())

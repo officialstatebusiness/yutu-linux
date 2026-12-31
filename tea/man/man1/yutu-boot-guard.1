@@ -1,0 +1,31 @@
+.TH "YUTU-BOOT-GUARD" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-boot\-guard \- stop a kernel update while the boot partition is not mounted or too full
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-boot\-guard
+.fi
+.RE
+.SH "DESCRIPTION"
+Run by pacman before it installs or updates a kernel, whoever started the update: tieguanyin, a plain \fBpacman \-Syu\fR or any other tool. When /etc/fstab lists /boot, /efi or /boot/efi (without \fBnoauto\fR) and it is not mounted, the new kernel would land on the main disk instead of the boot partition, the boot menu would keep starting the old kernel and its drivers would be gone. The guard then stops the whole update before anything changes and says how to mount the partition.
+.PP
+It also stops the update when /boot has too little room to write the kernel and its start-up images again: less free space than half the size of the \fBvmlinuz\-*\fR and \fBinitramfs\-*.img\fR files there, and never less than 64 MB. A start-up image cut short by a full partition leaves a computer that does not start. The message says how much is free and needed, which files take the most room, and what to remove. Anything it cannot read or measure counts as fine, so it never blocks an update by mistake.
+.SH "OPTIONS"
+.TP
+\fB\-\-help\fR
+show the help (it then checks nothing).
+.SH "ENVIRONMENT"
+.TP
+\fBYUTU_BOOT_MIN_FREE_MB\fR
+the free space /boot must have, in MB, in place of the rule above; \fB0\fR turns the space check off.
+.SH "EXIT STATUS"
+0 fine, 1 a boot partition is not mounted or /boot is too full (pacman stops the update).
+.SH "FILES"
+.RS 4
+.nf
+/etc/pacman.d/hooks/90\-yutu\-boot\-guard.hook
+.fi
+.RE
+.SH "SEE ALSO"
+tieguanyin(1)

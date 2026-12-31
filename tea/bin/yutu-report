@@ -1,0 +1,1327 @@
+#!/usr/bin/env python3
+"""yutu-report: save one plain text file that describes this computer and how Yutu
+started on it, so problems seen on a laptop can be looked at later on another
+computer. Started from the app grid ("Save a report"); nothing to type.
+
+What it collects (read-only; nothing is changed on the computer):
+  kernel messages of this start (journalctl -k -b, else dmesg) with any
+  "irq NN: nobody cared" lines and the lines around them; /proc/interrupts;
+  lspci -nnk; lsusb; rfkill list; nmcli device; nmcli radio; iw dev; ip link;
+  /proc/cmdline; the graphics driver (lspci -k display devices, /sys/class/drm,
+  glxinfo -B / eglinfo -B when installed); the quick panel service
+  (systemctl --user show yutu-quick ...; its log from the user journal, or from
+  the system journal by _SYSTEMD_USER_UNIT when the live session keeps no user
+  journal files); journalctl -t yutu-bar -b; failed units; systemd-analyze.
+What it never collects: passwords, Wi-Fi keys, saved network settings, browser
+data or any file in the home folder. Lines that look like key=value secrets are
+blanked anyway (redact()).
+What it leaves out of the text it saves or prints (Scrubber, applied once to the whole
+report, so a section added later is covered too): known Wi-Fi network names (the connected
+one, saved ones and neighbours', in the shapes the report's tools and the usual log lines
+print), access-point and all other hardware addresses (also where one hides in an IPv6
+address or an interface name), names of paired or nearby Bluetooth devices, serial
+numbers and WWNs of hardware, the system's product UUID and the machine id. Each is shown
+as a stand-in ([wifi name 1], [address 2], [serial 1], [bluetooth device 1],
+[hardware id 1]); the same value has the same stand-in all through one report. Kept:
+drivers, firmware, vendor:product ids, model names, radio switches, channels, signal,
+security types, error lines, and filesystem UUIDs and labels. Still in the report:
+the computer's name (uname -a) and anything personal in a log line that has none of
+the shapes above (a network name printed in a shape the Scrubber does not know stays).
+
+Root: none normally. The live user is in the wheel group, which may read the
+whole journal, so kernel messages come without a password. Only when neither
+the journal nor dmesg gives kernel messages does it ask once with pkexec for
+"dmesg" (the one fact that then needs root). --no-root skips that ask.
+
+Where the file goes (first that works), folder "Yutu reports":
+  1. a FAT partition on the Yutu USB stick that other computers show by
+     themselves (any vfat partition of the boot disk that is not the EFI one);
+  2. another plugged-in USB drive formatted FAT, exFAT or NTFS;
+  3. the EFI (FAT) partition of the Yutu USB stick: on a stick written from the
+     ISO with dd it is MBR partition 2, type 0xEF, label ARCHISO_EFI, about 156 MiB
+     with about 6 MiB free, and it is a real writable FAT. The other computer reads it
+     without a password but does not show it by itself (docs/READING-REPORTS.md).
+     The stick is found as the disk that holds /run/archiso/bootmnt (the ISO, mounted as the whole disk or as
+     partition 1), else the disk whose iso9660 matches archisosearchuuid=/archisolabel=
+     on the kernel command line (copytoram);
+  4. the home folder (Yutu running from the USB drive forgets it at shutdown; the message says so there, and
+     only there: on an installed Yutu the file simply stays).
+USB partitions are mounted with "udisksctl mount" (no root and no password: udisks
+lets the active session's user mount USB drives, and on the live ISO
+/etc/polkit-1/rules.d/49-yutu-report.rules also allows the live user to mount the
+start-up stick's YUTUREPORTS partition (type 0x0C) and its ARCHISO_EFI partition
+when the click comes from a user service), written,
+synced and unmounted again, so the file is on the stick even if the power is pulled.
+Only the newest KEEP_REPORTS reports are kept on the start-up stick, so its small
+free space never runs out.
+
+One run at a time: a second click while a report is being made shows a short notice and ends. The first notice
+stays until the result replaces it; a click on the result opens the report in the text app. The start-up stick
+is unmounted by then, so what opens is a read-only copy in the login session's own memory folder
+(XDG_RUNTIME_DIR), gone at the next logout.
+
+Cost: one short run when clicked, then it waits for the result notice to close (about 20 s) so a click on it
+works; no service, timer or background process.
+Exit codes: 0 saved (or another run is already making a report), 1 could not save anywhere, 2 bad usage,
+3 saved but almost empty (the step that leaves out personal identifiers failed; the file says so).
+"""
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+VERSION = "0.1.0"
+PROG = "yutu-report"
+APP_NAME = "Save a report"
+ICON = "document-save"
+FOLDER = "Yutu reports"
+SECTION_LIMIT = 400 * 1024      # bytes per command output kept in the report
+KERNEL_LIMIT = 1536 * 1024      # the kernel log may be long; keep its start and end
+SPACE_MARGIN = 256 * 1024       # leave this much free on a USB partition
+KEEP_REPORTS = 5                # reports kept on the start-up stick (older ones are removed)
+REPORT_RE = re.compile(r"^yutu-report-\d{4}-\d{2}-\d{2}-\d{6}\.txt$")
+# systemd's udev rule tries to loop-attach the optical disc systemd-boot started from and fails; it only
+# happens when started from a CD/DVD (or the VM's virtual CD), never from a USB stick (same filter as
+# vm/smoke-guest.sh). The live medium's 90-yutu-live-cd-noloop.rules stops it since build #18.
+CD_LOOP_RE = re.compile(r"^systemd-loop@.*-block-sr\d+\.service$")
+MAC_READABLE = ("vfat", "exfat", "ntfs", "ntfs3")
+ESP_TYPES = ("0xef", "c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
+RUN_TIMEOUT = 20
+
+MSG_STICK = ("Report saved on the USB stick, folder \"%s\". Shut down, then plug the stick into your "
+             "other computer." % FOLDER)
+# The stick's EFI partition (MBR type 0xEF) is a normal FAT, but the other computer does not show it by itself
+# (checked on 18 Dec 2026 with the real image: "no mountable file systems"; diskutil mount fails too). It reads
+# it without a password with: mount -F -t msdos -o rdonly /dev/diskNs2 <empty folder>  (see docs/READING-REPORTS.md).
+MSG_STICK_EFI = ("Report saved on the USB stick, folder \"%s\". Shut down, then plug the stick into your other "
+                 "computer. That computer does not show this part of the stick by itself: ask for help to open it "
+                 "(docs/READING-REPORTS.md says how)." % FOLDER)
+MSG_DRIVE = ("Report saved on the USB drive \"%%s\", folder \"%s\". Shut down, then plug that drive into "
+             "your other computer." % FOLDER)
+MSG_HOME = "Report saved in your home folder as %s."
+MSG_HOME_LIVE = (MSG_HOME + " No USB drive could be written, and Yutu on the USB drive forgets this file at "
+                 "shutdown: plug in a USB drive and click Save a report again.")
+MSG_FAIL = "The report could not be saved anywhere."
+MSG_BUSY = "A report is already being made."
+
+# The notification popup is 380 x 240 (about 45 letters a line, a few lines): a short title and a short body.
+# The longer sentences above are printed to the terminal and journal.
+NOTE_WORKING = ("Saving a report", "This takes up to a minute.")
+NOTE_BUSY = ("Still saving the report", "The result shows here when it is ready.")
+NOTE_SAVED = "Report saved"
+# Each body names the file on a line of its own (the file name is 33 letters: one popup line), with the
+# place above or below it, so the owner knows exactly what to look for on the other computer.
+NOTE_STICK = "Folder \"%s\" on the USB stick:\n%%s\n" % FOLDER
+NOTE_DRIVE = "Folder \"%s\" on \"%%s\":\n%%s\n" % FOLDER
+NOTE_HOME = "%s\nin your home folder."
+# The last lines, with and without the offer to open it (nothing is offered that this computer cannot do).
+NEXT_STICK = ("Click to read it now, or plug the stick into your other computer.",
+              "Plug the stick into your other computer.")
+NEXT_STICK_EFI = ("Click to read it now. On another computer, ask for help to open it.",
+                  "On another computer, ask for help to open it.")
+NEXT_DRIVE = ("Click to read it now, or plug the drive into your other computer.",
+              "Plug the drive into your other computer.")
+NEXT_HOME = (" Click to read it now.", "")
+NEXT_HOME_LIVE = "\nIt is lost at shutdown: plug in a USB drive and save again to keep it."
+LABEL_MAX = 14  # a long drive name is shortened in the popup
+NOTE_FAILED = ("Report not saved", "No USB drive or folder could be written.")
+NOTE_BROKEN = ("Report not saved", "Something went wrong while it was being made. Please try again.")
+NOTE_EXPIRE_MS = 20000  # the final notice goes away by itself after about 20 s
+# The first notice stays until the result replaces it. The limit only matters when the run is killed: then
+# "Saving a report" must not stand there for ever.
+WORKING_EXPIRE_MS = 10 * 60 * 1000
+LIVE_MARK = "/run/archiso"  # there only when Yutu runs from the USB drive (its home folder is kept in memory)
+LEFT_OUT = ("Left out on purpose: known Wi-Fi network names, hardware addresses, Bluetooth device names, serial "
+            "numbers, the machine id and passwords or keys. Each one is shown as a stand-in such as [wifi name 1] or "
+            "[address 2]; the same value has the same stand-in all through this report.")
+SCRUB_FAILED = ("The step that leaves out personal identifiers failed (%s), so nothing else was saved in this "
+                "report. Ask for help with this.")
+
+# Facts collected, in report order: (title, argv). Missing programs are noted, not fatal.
+COMMANDS = (
+    ("Interrupts (/proc/interrupts)", ["cat", "/proc/interrupts"]),
+    ("PCI devices (lspci -nnk)", ["lspci", "-nnk"]),
+    ("USB devices (lsusb)", ["lsusb"]),
+    ("Radio switches (rfkill list)", ["rfkill", "list"]),
+    ("Network devices (nmcli device)", ["nmcli", "device"]),
+    ("Radios (nmcli radio)", ["nmcli", "radio"]),
+    ("Wireless devices (iw dev)", ["iw", "dev"]),
+    ("Network links (ip link)", ["ip", "link"]),
+    ("Kernel command line (/proc/cmdline)", ["cat", "/proc/cmdline"]),
+    ("Kernel", ["uname", "-a"]),
+    ("Quick panel service", ["systemctl", "--user", "show", "yutu-quick", "-p", "ActiveEnterTimestamp",
+                             "-p", "NRestarts", "-p", "ExecMainStartTimestamp", "-p", "ActiveState",
+                             "-p", "Result"]),
+    ("Quick panel log", None),  # quick_panel_log(): user journal, else the system journal
+    ("Top bar log (journalctl -t yutu-bar -b)",
+     ["journalctl", "-t", "yutu-bar", "-b", "--no-pager", "-o", "short-monotonic"]),
+    ("Failed system units", ["systemctl", "--failed", "--no-pager", "--no-legend"]),
+    ("Failed user units", ["systemctl", "--user", "--failed", "--no-pager", "--no-legend"]),
+    ("Start-up time (systemd-analyze)", ["systemd-analyze"]),
+    ("Slowest start-up steps (systemd-analyze blame)", ["systemd-analyze", "blame", "--no-pager"]),
+    ("Start-up chain (systemd-analyze critical-chain)", ["systemd-analyze", "critical-chain", "--no-pager"]),
+    ("User start-up time (systemd-analyze --user)", ["systemd-analyze", "--user"]),
+    ("Start-up time history (last 20 starts)", ["tail", "-n", "20", "/var/log/yutu-boottime.log"]),
+    ("Speed settings (gongfu dry run, changes nothing)", ["gongfu", "--dry-run", "--no-id"]),
+)
+GRAPHICS_TOOLS = (("glxinfo", ["glxinfo", "-B"]), ("eglinfo", ["eglinfo", "-B"]))
+DMI_FIELDS = ("sys_vendor", "product_name", "product_version", "board_name", "bios_vendor", "bios_version",
+              "bios_date")  # never product_serial / board_serial / product_uuid
+
+# A key name ends a word on its left ("wpa_passphrase", "wifi-sec.psk" count); the value is one word or a quoted text.
+SECRET_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(psk|password|passwd|passphrase|presharedkey|secret|wep[-_]key\d?|"
+                       r"token|api[_-]?key)(\s*[=:]\s*)(\"[^\"\n]*\"|'[^'\n]*'|\S+)")
+# A setting line in a saved network file or a settings listing ("psk=a pass phrase", "Passphrase=...",
+# "802-11-wireless-security.psk:  ..."): the whole rest of the line is the secret.
+SECRET_LINE_RE = re.compile(r"(?im)^([ \t]*(?:[\w-]+\.)?(?:psk|password|passwd|passphrase|presharedkey|secret|"
+                            r"wep[-_]key\d?|wpa[-_]passphrase|sae[-_]password)[ \t]*[=:][ \t]*)(\S.*)$")
+# Keys printed as hex dumps by the Wi-Fi helper's debug log ("PMK - hexdump(len=32): 01 02 ...").
+KEY_DUMP_RE = re.compile(r"(?im)(?<![A-Za-z0-9])((?:PSK|PMK|PMKID|PTK|GTK|IGTK|KCK|KEK|TK)\b[^\n]*?"
+                         r"hexdump(?:_ascii)?\(len=\d+\):)([^\n]*)$")
+NOBODY_RE = re.compile(r"irq (\d+): nobody cared")
+
+
+# ---------------------------------------------------------------- running things
+class Runner:
+    """Runs one command with a time-out and gives (returncode, text). Tests replace it."""
+
+    def __init__(self, timeout=RUN_TIMEOUT):
+        self.timeout = timeout
+
+    def __call__(self, argv, timeout=None):
+        env = dict(os.environ, LC_ALL="C", SYSTEMD_PAGER="", SYSTEMD_COLORS="0")
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=timeout or self.timeout, env=env)
+        except FileNotFoundError:
+            return 127, "(%s is not installed)" % argv[0]
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout.decode("utf-8", "replace") if e.stdout else ""
+            return 124, out + "\n(stopped after %d s)" % (timeout or self.timeout)
+        except OSError as e:
+            return 126, "(%s could not run: %s)" % (argv[0], e)
+        return p.returncode, p.stdout.decode("utf-8", "replace")
+
+
+def redact(text):
+    """Blank anything that looks like key=value secrets (belt and braces: no command here prints them)."""
+    text = KEY_DUMP_RE.sub(lambda m: m.group(1) + " (hidden)", text)
+    text = SECRET_LINE_RE.sub(lambda m: m.group(1) + "(hidden)", text)
+    return SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + "(hidden)", text)
+
+
+# ---------------------------------------------------------------- personal identifiers
+_HEX = "[0-9A-Fa-f]"
+# A hardware address: 6 (or 8) pairs of hex digits joined by ":" or "-", any case. Not part of a longer run of
+# pairs, so times (12:34:56), PCI addresses (0000:00:14.3), vendor:product ids (8086:51f1), IPv6 groups and
+# UUIDs (8-4-4-4-12) never match.
+MAC_RE = re.compile(r"(?<!%(h)s)(?<!%(h)s[:-])(%(h)s{2})([:-])%(h)s{2}(?:\2%(h)s{2}){4}(?:(?:\2%(h)s{2}){2})?"
+                    r"(?!%(h)s)(?![:-]%(h)s)" % {"h": _HEX})
+# The same address in the Bluetooth service's object paths (/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF).
+MAC_UNDERSCORE_RE = re.compile(r"(?<=dev_)%(h)s{2}(?:_%(h)s{2}){5}(?!%(h)s)" % {"h": _HEX})
+# Interface names made from the address (systemd's "wlx" / "enx" + twelve hex digits, udev ID_NET_NAME_MAC:
+# systemd src/udev/udev-builtin-net_id.c, names_mac()).
+MAC_IFNAME_RE = re.compile(r"(?<![A-Za-z0-9])(wlx|enx)(%s{12})(?!%s)" % (_HEX, _HEX))
+# The address a network start puts on the kernel command line (BOOTIF=01-aa-bb-cc-dd-ee-ff).
+MAC_BOOTIF_RE = re.compile(r"(\bBOOTIF=%(h)s{2}-)(%(h)s{2}(?:-%(h)s{2}){5})(?!%(h)s)" % {"h": _HEX})
+# An IPv6 interface id made from the address (EUI-64: the address with ff:fe in the middle and one bit flipped,
+# RFC 4291 appendix A), as in fe80::a8bb:ccff:fedd:eeff, in either case. The prefix before it is kept.
+# Not caught: the dotted form a4b1.c2d3.e4f5 (switch consoles print it; no tool in this report does).
+EUI64_RE = re.compile(r"(?:(?<=:)(%(h)s{1,4}):|(?<=::))(%(h)s{0,2})[fF]{2}:[fF][eE](%(h)s{2}):(%(h)s{1,4})"
+                      r"(?![0-9A-Fa-f:])" % {"h": _HEX})
+STANDIN_KINDS = {"wifi": "wifi name", "addr": "address", "serial": "serial", "bt": "bluetooth device",
+                 "hwid": "hardware id"}
+# Interface names are never taken for network names (a log line can quote one next to a Wi-Fi word).
+IFNAME_RE = re.compile(r"(?:wlan\d+|wl[ops]\w+|wlx[0-9a-f]{12}|en[ops]\w+|enx[0-9a-f]{12}|eth\d+|lo|p2p-dev-\w+)")
+_SKIP_VALUES = {"", "-", "--", "?", "(null)", "null", "none", "n/a", "off/any", "<hidden>"}
+_PH_RE = re.compile("\ue000([\ue100-\ue8ff])([\ue100-\ue8ff])\ue001")
+# Stand-ins are built from these private-use characters while scrubbing. A device can put any character in its
+# name (a USB product string, a Bluetooth input name), so they are turned into U+FFFD before anything else.
+_PH_CHARS_RE = re.compile("[\ue000-\ue8ff]")
+# The profile name the network service gives a wired link by itself ("Wired connection 1"): never a network name.
+# NetworkManager src/core/devices/nm-device-ethernet.c, new_default_connection() (line not checked here).
+WIRED_DEFAULT_RE = re.compile(r"Wired connection \d+")
+QUOTED_LINE_MAX = 4096          # longer lines are not searched for quoted names (keeps the scrub linear)
+
+
+def _unescape(s):
+    """Bytes of a network name as tools print it: \\xNN (the wireless tool, the Wi-Fi helper), \\" \\\\ \\: and
+    the helper's \\e \\n \\r \\t. Plain text is taken as UTF-8."""
+    if "\\" not in s:
+        return s.encode("utf-8", "surrogateescape")
+    out, i = bytearray(), 0
+    simple = {"\\": b"\\", "\"": b"\"", "'": b"'", ":": b":", "e": b"\x1b", "n": b"\n", "r": b"\r", "t": b"\t"}
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n == "x" and re.match(r"[0-9A-Fa-f]{2}", s[i + 2:i + 4]):
+                out.append(int(s[i + 2:i + 4], 16))
+                i += 4
+                continue
+            if n in simple:
+                out += simple[n]
+                i += 2
+                continue
+        out += c.encode("utf-8", "surrogateescape")
+        i += 1
+    return bytes(out)
+
+
+def name_variants(raw):
+    """Every way a network name (bytes) is printed: as UTF-8 text; escaped by the wireless tool (iw: bytes that are
+    not printable, a backslash and a space at either end become \\xNN); escaped by the Wi-Fi helper (wpa_supplicant's
+    printf_encode: \\" \\\\ \\e \\n \\r \\t, other bytes outside 0x20-0x7e as \\xNN); escaped by NetworkManager's
+    terse output (\\: and \\\\); and as a saved-network file name (iwd: =<hex> when the name is not only letters,
+    digits, - and _; NetworkManager: / becomes *). Sources (function names; line numbers not checked here): iw
+    util.c print_ssid_escaped(); wpa_supplicant src/utils/common.c printf_encode(); the nmcli(1) manual,
+    --escape (":" and "\\" in terse output); iwd src/storage.c storage_get_network_file_path(); NetworkManager
+    nm-keyfile-utils.c nm_keyfile_utils_create_filename()."""
+    out = set()
+    txt = None
+    try:
+        txt = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    iw, wpa = [], []
+    for i, b in enumerate(raw):
+        if 0x20 < b < 0x7f and b != 0x5c:
+            iw.append(chr(b))
+        elif b == 0x20 and 0 < i < len(raw) - 1:
+            iw.append(" ")
+        else:
+            iw.append("\\x%02x" % b)
+        wpa.append({0x22: "\\\"", 0x5c: "\\\\", 0x1b: "\\e", 0x0a: "\\n", 0x0d: "\\r", 0x09: "\\t"}.get(b)
+                   or (chr(b) if 0x20 <= b <= 0x7e else "\\x%02x" % b))
+    for v in ("".join(iw), "".join(wpa)):
+        out.add(v)
+        out.add(re.sub(r"\\x([0-9a-f]{2})", lambda m: "\\x" + m.group(1).upper(), v))
+    if txt is not None:
+        out.update((txt, txt.replace("\\", "\\\\").replace(":", "\\:"), txt.replace("/", "*")))
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", txt):
+            out.add("=" + raw.hex())
+    return {v for v in out if v.strip()}
+
+
+def _table_cells(text, want, where=None):
+    """Cells of the columns named in `want` from tables with an upper-case header line (nmcli, lsblk): each column
+    starts where its header word starts. A cell ends at the next column or at two blanks in a row (a wide letter
+    in an earlier cell can shift the columns by one). `where(row)` picks rows. Yields (column, cell, offset of the
+    cell in `text`)."""
+    lines = text.splitlines(True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    lines = [l.rstrip("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029") for l in lines]
+    i = 0
+    while i < len(lines):
+        heads = [(m.group(0), m.start()) for m in re.finditer(r"\S+", lines[i])]
+        names = [h for h, _ in heads]
+        if (len(heads) < 2 or not all(re.fullmatch(r"[A-Z][A-Z0-9_%.:-]*", h) for h in names)
+                or not any(w in names for w in want)):
+            i += 1
+            continue
+        i += 1
+        while i < len(lines) and lines[i].strip() and not lines[i].startswith("====="):
+            row = lines[i]
+            cells, at = {}, {}
+            for k, (h, start) in enumerate(heads):
+                end = heads[k + 1][1] if k + 1 < len(heads) else len(row)
+                cell = row[start:end] if k + 1 < len(heads) else row[start:]
+                cells[h] = re.split(r"\s{2,}", cell.strip())[0] if cell.strip() else ""
+                at[h] = starts[i] + start + len(cell) - len(cell.lstrip())
+            if where is None or where(cells):
+                for w in want:
+                    if cells.get(w):
+                        yield w, cells[w], at[w]
+            i += 1
+
+
+class Scrubber:
+    """Takes personal identifiers out of a report just before it is saved or printed. One Scrubber per report:
+    the same value gets the same stand-in everywhere in that report ([wifi name 1], [address 2], [serial 1],
+    [bluetooth device 1], [hardware id 1]), numbered in the order they first appear, so lines can still be matched
+    up. A stand-in says nothing about the value (no hash: a hash of an address or a common network name can be
+    undone by trying them all), and nothing is kept between reports, so two reports share no mapping.
+
+    Taken out: Wi-Fi network names (the connected one, saved ones, neighbours' names in a scan), access-point and
+    every other hardware address (with ":" or "-", any case, in the Bluetooth service's dev_AA_BB_... paths, in
+    wlx/enx interface names, and inside an IPv6 address made from it), names of paired or nearby Bluetooth devices,
+    hardware serial numbers and WWNs, the system's product UUID and the machine id. Keys and passwords are blanked
+    before this by redact().
+    Kept: drivers, modules, firmware, vendor:product ids, model names, radio switches, bands, channels, signal,
+    security types, error text, times, PCI addresses, filesystem UUIDs and labels, the all-zero and broadcast
+    addresses (an all-zero address is itself a symptom).
+
+    Network and Bluetooth device names are free text. They are first collected (from the tables and lines the
+    report's commands print, and from the usual log shapes for names that no table listed), then every whole-word
+    occurrence is replaced, longest first, also inside file names such as <name>.nmconnection. So a network named
+    with a common word ("Home", "office") also takes that word out of unrelated lines: accepted, privacy first.
+    A name of only digits or of fewer than 3 letters ("42", "AB") is replaced only where it was collected (the
+    ssid line, the table cell, the quoted text), never everywhere: it would take irq numbers, error codes and
+    bytes of addresses with it. Addresses are replaced before names for the same reason.
+    A name that a log line prints in a shape not listed here stays (for example a profile name in a line that
+    does not say Wi-Fi, or a table cell with two blanks inside the name): only known network names are sure to go.
+    A serial number shorter than 6 letters is replaced only where it is labelled as a serial, so short numbers
+    elsewhere are not touched."""
+
+    WIFI_LINE = re.compile(r"(?i)wl\w*|wi-?fi|802-11|wpa|ssid|supplicant|iwd|wireless")
+    # Network names in tool output and in the network services' logs (collected, then replaced everywhere).
+    WIFI_SHAPES = (
+        re.compile(r"(?m)^[ \t]*ssid (.+)$"),                                      # iw dev
+        re.compile(r"(?m)^[ \t]*SSID: (.*)$"),                                     # iw link / iw scan
+        re.compile(r"(?m)^ssid=(?![\"'])(.+)$"),                                  # wpa_cli status, saved files
+        re.compile(r"(?i)\bssid=(?![\"'])([^\s\"']\S*)"),
+        re.compile(r"(?m)^\s*(?:802-11-wireless\.ssid|AP\[\d+\]\.SSID):\s*(.+)$"),  # nmcli -f ... show
+        re.compile(r"/var/lib/iwd/([^/\s'\"]+)\.(?:psk|open|8021x)\b"),
+        re.compile(r"(?m)^%(h)s{2}(?::%(h)s{2}){5}\t\d+\t-?\d+\t[^\t]*\t(.+)$" % {"h": _HEX}),  # wpa_cli scan_results
+    )
+    # Saved network files: the whole name after the folder (it may hold blanks), else one word that starts a word
+    # (never a word inside a path the first shape already took).
+    NM_PATH = re.compile(r"system-connections/([^/\n\"']+?)\.nmconnection\b")
+    NM_FILE = re.compile(r"(?i)(?<![^\s'\"=:(\[])([^/\s'\"=:(\[]+)\.nmconnection\b")
+    # Quoted after a word, on lines about Wi-Fi: "SSID 'x'", "ssid=\"x\"", "connection 'x'", "network “x”".
+    WIFI_QUOTED = re.compile(r"(?i)\b(?:ssid|network|connection|access point|ap|set|name)\s*[=:]?\s*"
+                             r"(?:'(.+?)'(?=[\s,.;:)\]]|$)|\"((?:[^\"\\]|\\.)*)\"|\u201c(.+?)\u201d)")
+    # A Bluetooth device name is at most 248 bytes (Core Specification, vol. 4 part E, Write Local Name; section
+    # not checked here); the cap keeps a line full of "input: " from costing seconds.
+    BT_SHAPES = (
+        re.compile(r"input: (.{1,248}?) \(AVRCP\) as "),                          # kernel: audio device remote
+        re.compile(r"input: (.{1,248}?) as /devices/virtual/misc/uhid/0005:"),    # kernel: Bluetooth input device
+        re.compile(r"BLUETOOTH HID v[\d.]+ \S+ \[(.{1,248}?)\] on "),
+        re.compile(r"(?m)^\t%(h)s{2}(?::%(h)s{2}){5}\t(.+)$" % {"h": _HEX}),          # older scan tool
+    )
+    BT_DEVICE = re.compile(r"\bDevice %(h)s{2}(?::%(h)s{2}){5} (.+)$" % {"h": _HEX})
+    # (pattern, kind): group 1 is kept, group 2 is the value, group 3 (if any) is kept.
+    LABELLED = (
+        (r"(?im)^([ \t]*Serial (?:Number|No)\.?[ \t]*:[ \t]*)(\S.*?)[ \t]*$", "serial"),   # dmidecode, smartctl
+        (r"(?im)(\bSerialNumber:[ \t]*)(\S.*?)[ \t]*$", "serial"),                    # kernel USB lines
+        (r"(?im)^([ \t]*iSerial[ \t]+[1-9]\d*[ \t]+)(\S.*?)[ \t]*$", "serial"),         # lsusb -v
+        (r"(?im)(\b(?:product|board|chassis)_serial[ \t]*[:=][ \t]*)(\S.*?)[ \t]*$", "serial"),
+        (r"(?im)(\bHardware Serial:[ \t]*)(\S.*?)[ \t]*$", "serial"),
+        (r"(\b(?:ID_SERIAL|ID_SERIAL_SHORT|ID_USB_SERIAL|ID_USB_SERIAL_SHORT|ID_SCSI_SERIAL|ID_WWN|"
+         r"ID_WWN_WITH_EXTENSION)=)(\S+)", "serial"),
+        (r"(\b(?:SERIAL|WWN)=\")([^\"]+)(\")", "serial"),                             # lsblk -P
+        (r"(?i)(\"(?:serial|wwn)\"\s*:\s*\")([^\"]+)(\")", "serial"),                 # lsblk -J
+        (r"(?i)(\bserial(?:[ _-]?(?:number|no))?\s*=\s*)(\"[^\"\n]+\"|\S+)", "serial"),
+        (r"(?i)(\bserial[ _-]?(?:number|no)\.?\s*:\s*)(\"[^\"\n]+\"|\S+)", "serial"),  # not "Serial: 8250/16550"
+        (r"(\bwwn(?:-|\\x2d)0x)(%s+)" % _HEX, "serial"),
+        (r"(\b(?:nvme|scsi)(?:-|\\x2d)eui\.)(%s+)" % _HEX, "serial"),
+        # /dev/disk/by-id names (also escaped in unit names): the last _field is the serial number, except that an
+        # NVMe disk's name may end in _<namespace number> after it (nvme-<model>_<serial>_<nsid>: systemd
+        # rules.d/60-persistent-storage.rules, the nvme ID_SERIAL line with ID_NSID; line not checked here).
+        # Lengths are capped so a long run of text without blanks costs no more than a short one.
+        (r"(\bnvme(?:-|\\x2d)[^\s/]{0,200}_)([A-Za-z0-9.]{1,64}?)(_[1-9]\d{0,2})"
+         r"(?=(?:-|\\x2d)part\d+|\\x2d|\.device|[\s/'\":]|$)", "serial"),
+        (r"(\b(?:usb|ata|nvme|scsi(?:-|\\x2d)\d|mmc|memstick|ieee1394)(?:-|\\x2d)[^\s/]{0,200}_)([A-Za-z0-9.]{1,64}?)"
+         r"(?=(?:-|\\x2d)(?:part\d+|\d+:\d+)|\\x2d|\.device|[\s/'\":]|$)", "serial"),
+        (r"(?i)(\bproduct_uuid\s*[:=]\s*)(\S+)", "hwid"),
+        (r"(?i)(\bsystem[-_ ]uuid\s*[:=]\s*)(\S+)", "hwid"),
+        (r"(\bSYSUUID=)(\S+)", "hwid"),
+        (r"(?m)^(\t+UUID:[ \t]*)(\S+)", "hwid"),                                      # dmidecode, System Information
+        (r"(?i)(\bMachine ID:\s*)(%s{32})\b" % _HEX, "hwid"),
+        (r"(\b_?MACHINE_ID=)(%s{32})\b" % _HEX, "hwid"),
+    )
+    LABELLED_RE = tuple((re.compile(p), k) for p, k in LABELLED)
+
+    def __init__(self, known_macs=(), known_ids=()):
+        self.keys = []          # (kind, canonical value), by placeholder number
+        self.index = {}
+        self.literals = {}      # text as it appears -> (kind, canonical, (before, after) boundary checks)
+        self.spans = []         # (start, end, kind, canonical): short names, replaced only where collected
+        self.known_macs = [m for m in (self._mac(x) for x in known_macs) if m]
+        self.known_ids = [i.strip().lower() for i in known_ids if i and len(i.strip()) >= 8]
+
+    # ---- stand-ins
+    def _ph(self, kind, value):
+        key = (kind, value)
+        n = self.index.get(key)
+        if n is None:
+            n = self.index[key] = len(self.keys)
+            self.keys.append(key)
+        return "\ue000%s%s\ue001" % (chr(0xE100 + n // 0x700), chr(0xE100 + n % 0x700))
+
+    def _finish(self, text):
+        numbers, counts = {}, {}
+
+        def standin(m):
+            key = self.keys[(ord(m.group(1)) - 0xE100) * 0x700 + ord(m.group(2)) - 0xE100]
+            if key not in numbers:
+                counts[key[0]] = counts.get(key[0], 0) + 1
+                numbers[key] = "[%s %d]" % (STANDIN_KINDS[key[0]], counts[key[0]])
+            return numbers[key]
+        return _PH_RE.sub(standin, text)
+
+    @staticmethod
+    def _mac(s):
+        h = re.sub(r"[^0-9A-Fa-f]", "", s or "").lower()
+        if len(h) not in (12, 16) or set(h) <= {"0"} or set(h) <= {"f"}:
+            return ""
+        return ":".join(h[i:i + 2] for i in range(0, len(h), 2))
+
+    # ---- collecting
+    def _literal(self, text, kind, canon, alnum_bounds=True):
+        if text and text not in self.literals and "\ue000" not in text:
+            self.literals[text] = (kind, canon, alnum_bounds)
+
+    def _name(self, value, kind, at=None):
+        """Collect one network or Bluetooth device name; `at` is where `value` starts in the text."""
+        v = value.strip() if kind == "bt" else value
+        if v.strip().lower() in _SKIP_VALUES or IFNAME_RE.fullmatch(v.strip()):
+            return
+        raw = _unescape(v)
+        if raw.startswith(b"=") and re.fullmatch(rb"=(?:[0-9a-f]{2})+", raw):   # an iwd file name
+            raw = bytes.fromhex(raw[1:].decode())
+        canon = raw.decode("utf-8", "replace")
+        if kind == "wifi" and WIRED_DEFAULT_RE.fullmatch(canon.strip()):
+            return
+        if len(canon.strip()) < 3 or canon.strip().isdigit():
+            # replaced only here, where it was found (see the class text)
+            if at is not None:
+                start = at + len(value) - len(value.lstrip()) if kind == "bt" else at
+                self.spans.append((start, start + len(v), kind, canon))
+            return
+        self._literal(v, kind, canon)
+        for form in name_variants(raw):
+            self._literal(form, kind, canon)
+
+    @staticmethod
+    def _lines(text):
+        """(offset, line) for every line of `text`, without its line break."""
+        at = 0
+        for line in text.splitlines(True):
+            yield at, line.rstrip("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+            at += len(line)
+
+    def _collect(self, text):
+        for rx, g in ((MAC_RE, 0), (MAC_UNDERSCORE_RE, 0), (MAC_IFNAME_RE, 2), (MAC_BOOTIF_RE, 2)):
+            for m in rx.finditer(text):
+                self._known_mac(self._mac(m.group(g)))
+        for mac in self.known_macs:
+            self._known_mac(mac)
+        for i in self.known_ids:
+            self._literal(i, "hwid", i, False)
+            self._literal(i.upper(), "hwid", i, False)
+        for rx in self.WIFI_SHAPES:
+            for m in rx.finditer(text):
+                self._name(m.group(1), "wifi", m.start(1))
+        paths = []
+        for m in self.NM_PATH.finditer(text):
+            paths.append(m.span())
+            self._name(m.group(1), "wifi", m.start(1))
+        for m in self.NM_FILE.finditer(text):
+            if not any(s <= m.start(1) < e for s, e in paths):
+                self._name(m.group(1), "wifi", m.start(1))
+        for at, line in self._lines(text):
+            if len(line) <= QUOTED_LINE_MAX and self.WIFI_LINE.search(line):
+                for m in self.WIFI_QUOTED.finditer(line):
+                    g = next(k for k in (1, 2, 3) if m.group(k) is not None)
+                    self._name(m.group(g), "wifi", at + m.start(g))
+        for _, cell, at in _table_cells(text, ("CONNECTION",), lambda c: c.get("TYPE") == "wifi"):
+            self._name(cell, "wifi", at)
+        for _, cell, at in _table_cells(text, ("NAME",), lambda c: c.get("TYPE") in ("wifi", "802-11-wireless")):
+            self._name(cell, "wifi", at)
+        for _, cell, at in _table_cells(text, ("SSID",)):
+            self._name(cell, "wifi", at)
+        for at, line in self._lines(text):                   # nmcli -t: name:uuid:802-11-wireless:dev
+            if ":802-11-wireless" in line:
+                self._name(re.split(r"(?<!\\):", line)[0], "wifi", at)
+        for _, cell, _at in _table_cells(text, ("SERIAL", "WWN", "SN")):
+            self._serial(cell, "serial")
+        for rx in self.BT_SHAPES:
+            for m in rx.finditer(text):
+                self._name(m.group(1), "bt", m.start(1))
+        in_device = False
+        for at, line in self._lines(text):
+            m = self.BT_DEVICE.search(line)
+            if m:
+                in_device = True
+                rest = m.group(1).strip()
+                p = re.match(r"(\s*(?:Name|Alias): )(.+)$", m.group(1))
+                if p:
+                    self._name(p.group(2), "bt", at + m.start(1) + p.start(2))
+                elif not re.match(r"\(\w+\)$|[\w.\[\]-]+: ", rest):
+                    self._name(m.group(1), "bt", at + m.start(1))
+                continue
+            if line[:1] not in (" ", "\t"):
+                in_device = False
+            elif in_device:
+                p = re.match(r"\s+(?:Name|Alias): (.+)$", line)
+                if p:
+                    self._name(p.group(1), "bt", at + p.start(1))
+        for rx, kind in self.LABELLED_RE:
+            for m in rx.finditer(text):
+                self._serial(m.group(2).strip("\""), kind)
+
+    def _known_mac(self, mac):
+        if mac and len(mac) == 17:
+            h = mac.replace(":", "")
+            # twelve hex digits in a row only for an address seen elsewhere, never after "-" (a UUID's last group)
+            self._literal(h, "addr", mac, False)
+            self._literal(h.upper(), "addr", mac, False)
+
+    def _serial(self, value, kind):
+        v = value.strip()
+        if v.lower() in _SKIP_VALUES or "\ue000" in v:
+            return
+        if len(v) >= (8 if kind == "hwid" else 6):
+            self._literal(v, kind, v.lower() if kind == "hwid" else v)
+
+    # ---- replacing
+    def _replace_labelled(self, text):
+        for rx, kind in self.LABELLED_RE:
+            def sub(m, kind=kind):
+                v = m.group(2)
+                bare = v.strip("\"")
+                if "\ue000" in v or bare.lower() in _SKIP_VALUES or re.fullmatch(r"\d{1,3},?", bare):
+                    return m.group(0)                    # "SerialNumber=3" is a string number, not a serial
+                canon = bare.lower() if kind == "hwid" else bare
+                q = "\"" if v.startswith("\"") and v.endswith("\"") and len(v) > 1 else ""
+                return m.group(1) + q + self._ph(kind, canon) + q + (m.group(3) if rx.groups >= 3 else "")
+            text = rx.sub(sub, text)
+        return text
+
+    def _replace_literals(self, text):
+        present = [t for t in self.literals if t in text]
+        if not present:
+            return text
+        alts = []
+        for t in sorted(present, key=len, reverse=True):
+            kind, canon, alnum = self.literals[t]
+            if alnum:
+                before = r"(?<![^\W_])" if re.match(r"[^\W_]", t) else ""
+                after = r"(?![^\W_])" if re.search(r"[^\W_]$", t) else ""
+            else:
+                before, after = r"(?<![0-9A-Fa-f-])", r"(?![0-9A-Fa-f])"
+            alts.append(before + re.escape(t) + after)
+        rx = re.compile("|".join(alts))
+        return rx.sub(lambda m: self._ph(*self.literals[m.group(0)][:2]), text)
+
+    def _replace_macs(self, text):
+        def mac(s):
+            canon = self._mac(s)
+            return self._ph("addr", canon) if canon else s
+        text = MAC_BOOTIF_RE.sub(lambda m: m.group(1) + mac(m.group(2)), text)
+        text = MAC_RE.sub(lambda m: mac(m.group(0)), text)
+        text = MAC_UNDERSCORE_RE.sub(lambda m: mac(m.group(0)), text)
+        text = MAC_IFNAME_RE.sub(lambda m: m.group(1) + mac(m.group(2)), text)
+
+        def eui(m):
+            g1 = (m.group(1) or "0").rjust(4, "0")
+            g2, g3, g4 = m.group(2).rjust(2, "0"), m.group(3), m.group(4).rjust(4, "0")
+            canon = self._mac("%02x%s%s%s%s" % (int(g1[:2], 16) ^ 2, g1[2:], g2, g3, g4))
+            return self._ph("addr", canon) if canon else m.group(0)
+        return EUI64_RE.sub(eui, text)
+
+    def _replace_spans(self, text):
+        """Short names, at the places they were collected (positions in the text as collected)."""
+        out, end = [], len(text)
+        for start, stop, kind, canon in sorted(set(self.spans), reverse=True):
+            if stop <= end:
+                out.append(text[stop:end])
+                out.append(self._ph(kind, canon))
+                end = start
+        out.append(text[:end])
+        return "".join(reversed(out))
+
+    def scrub(self, text):
+        text = _PH_CHARS_RE.sub("\ufffd", text)   # one character for one: positions stay the same
+        self._collect(text)
+        text = self._replace_spans(text)
+        text = self._replace_macs(text)             # addresses before names: a short name never splits one
+        text = self._replace_labelled(text)
+        text = self._replace_literals(text)
+        return self._finish(text)
+
+
+def known_identifiers(netfs="/sys/class/net", machine_id="/etc/machine-id"):
+    """(addresses, ids) this computer has, read only to take them out of the report: every network interface's
+    hardware address (readable without root) and the machine id."""
+    macs = []
+    try:
+        names = sorted(os.listdir(netfs))
+    except OSError:
+        names = []
+    for n in names:
+        for f in ("address", "bonding_slave/perm_hwaddr"):
+            v = read_text(os.path.join(netfs, n, f))
+            if v:
+                macs.append(v)
+    mid = read_text(machine_id)
+    return macs, ([mid] if re.fullmatch(r"[0-9a-fA-F]{32}", mid) else [])
+
+
+def clip(text, limit):
+    """Keep the start and the end of very long output."""
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text
+    half = limit // 2
+    head = data[:half].decode("utf-8", "ignore")
+    tail = data[-half:].decode("utf-8", "ignore")
+    # whole lines (when there are lines): an address or a name cut in two would not be recognised by the Scrubber
+    head = head[:head.rfind("\n") + 1] if "\n" in head else head
+    tail = tail[tail.find("\n") + 1:] if "\n" in tail else tail
+    left = len(data) - len(head.encode("utf-8")) - len(tail.encode("utf-8"))
+    return head + "\n... (%d bytes left out here) ...\n\n" % left + tail
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+# ---------------------------------------------------------------- facts
+QUICK_UNIT = "yutu-quick.service"
+QUICK_USER_LOG = ["journalctl", "--user", "-u", QUICK_UNIT, "-b", "--no-pager", "-o", "short-monotonic"]
+# A live session keeps the journal in memory only, and then journald writes no separate user journal files:
+# 'journalctl --user' finds nothing ("No journal files were found"). The quick panel's lines are still in the
+# system journal, marked with the user unit; the live user (wheel) may read it.
+QUICK_SYSTEM_LOG = ["journalctl", "-b", "--no-pager", "-o", "short-monotonic",
+                    "_SYSTEMD_USER_UNIT=" + QUICK_UNIT, "+", "USER_UNIT=" + QUICK_UNIT]
+
+
+def _has_entries(rc, out):
+    lines = [l for l in out.splitlines() if l.strip() and not l.startswith("-- ")]
+    return rc == 0 and bool(lines) and "No journal files were found" not in out
+
+
+def quick_panel_log(run):
+    """(how, text): the quick panel's log of this start, from the user journal or else the system journal."""
+    rc, out = run(QUICK_USER_LOG)
+    if _has_entries(rc, out):
+        return "user journal", out
+    rc2, out2 = run(QUICK_SYSTEM_LOG)
+    if _has_entries(rc2, out2):
+        return "system journal", out2
+    return "none", "(no quick panel lines in this start's journal)\n$ %s\n%s\n$ %s\n%s" % (
+        " ".join(QUICK_USER_LOG), out.strip()[:300], " ".join(QUICK_SYSTEM_LOG), out2.strip()[:300])
+
+
+def kernel_messages(run, allow_root=True, which=shutil.which):
+    """(how, text). Journal first (wheel may read it), then dmesg, then pkexec dmesg."""
+    rc, out = run(["journalctl", "-k", "-b", "--no-pager", "-o", "short-monotonic"], timeout=60)
+    lines = [l for l in out.splitlines() if l.strip() and not l.startswith("-- ")]
+    if rc == 0 and len(lines) > 5:
+        return "journalctl -k -b", out
+    rc, out = run(["dmesg", "--time-format", "ctime"])
+    if rc == 0 and out.strip():
+        return "dmesg", out
+    if allow_root and which("pkexec"):
+        rc, out = run(["pkexec", "dmesg", "--time-format", "ctime"], timeout=120)
+        if rc == 0 and out.strip():
+            return "pkexec dmesg (needed a password)", out
+    return "unavailable", "(kernel messages could not be read: %s)" % (out.strip()[:200] or "no output")
+
+
+def nobody_cared(text, before=15, after=40):
+    """Every 'irq NN: nobody cared' with the lines around it (the kernel prints the
+    handler list and 'Disabling IRQ #NN' after it). Returns (irqs, excerpt)."""
+    lines = text.splitlines()
+    irqs, blocks, last_end = [], [], -1
+    for i, line in enumerate(lines):
+        m = NOBODY_RE.search(line)
+        if not m:
+            continue
+        if m.group(1) not in irqs:
+            irqs.append(m.group(1))
+        start, end = max(0, i - before, last_end), min(len(lines), i + after + 1)
+        if start > last_end and blocks:
+            blocks.append("    ...")
+        blocks.extend(lines[start:end])
+        last_end = end
+    return irqs, "\n".join(blocks)
+
+
+def interrupt_rows(text, irqs):
+    """The /proc/interrupts rows of the given IRQ numbers (which device shares them)."""
+    want = set(irqs)
+    return [l for l in text.splitlines() if l.strip().split(":", 1)[0].strip() in want]
+
+
+def graphics(run, which=shutil.which, sysfs="/sys/class/drm"):
+    parts = []
+    rc, out = run(["lspci", "-k"])
+    blocks, cur = [], []
+    for line in out.splitlines():
+        if line and not line[0].isspace():
+            if cur:
+                blocks.append(cur)
+            cur = [line]
+        elif cur:
+            cur.append(line)
+    if cur:
+        blocks.append(cur)
+    shown = [b for b in blocks if re.search(r"VGA compatible|3D controller|Display controller", b[0])]
+    parts.append("\n".join("\n".join(b) for b in shown) or "(no display device in lspci -k: %s)" % out.strip()[:200])
+    drm = []
+    try:
+        names = sorted(n for n in os.listdir(sysfs) if re.match(r"^card\d+$", n))
+    except OSError:
+        names = []
+    for n in names:
+        drv = os.path.join(sysfs, n, "device", "driver")
+        try:
+            drm.append("%s: driver %s" % (n, os.path.basename(os.readlink(drv))))
+        except OSError:
+            drm.append("%s: driver unknown" % n)
+    parts.append("Display cards: " + (", ".join(drm) or "none found in %s" % sysfs))
+    for tool, argv in GRAPHICS_TOOLS:
+        if which(tool):
+            parts.append("$ %s\n%s" % (" ".join(argv), run(argv)[1].strip()))
+        else:
+            parts.append("(%s is not installed)" % tool)
+    return "\n\n".join(parts)
+
+
+def machine(dmi="/sys/class/dmi/id"):
+    rows = []
+    for f in DMI_FIELDS:
+        v = read_text(os.path.join(dmi, f))
+        if v:
+            rows.append("%s: %s" % (f, v))
+    osr = read_text("/etc/os-release")
+    for line in osr.splitlines():
+        if line.startswith(("PRETTY_NAME=", "VERSION_ID=", "BUILD_ID=", "IMAGE_VERSION=")):
+            rows.append(line)
+    return "\n".join(rows) or "(unknown)"
+
+
+def drop_cd_loop(text):
+    """systemctl --failed output without the harmless virtual-CD loop unit (noted in one line)."""
+    keep, dropped = [], []
+    for line in text.splitlines():
+        words = line.split()
+        unit = words[1] if words[:1] in (["\u25cf"], ["*"]) and len(words) > 1 else (words[0] if words else "")  # "*": non-UTF-8 locale
+        (dropped if CD_LOOP_RE.match(unit) else keep).append(line)
+    out = "\n".join(keep)
+    if dropped:
+        out += "\n(left out, harmless: the CD drive loop attach, virtual CD only)"
+    return out
+
+
+def build_report(run, now, which=shutil.which, allow_root=True, sysfs="/sys/class/drm",
+                 dmi="/sys/class/dmi/id", netfs="/sys/class/net", machine_id="/etc/machine-id"):
+    """The whole report as text, with secrets blanked and personal identifiers replaced (Scrubber): every
+    section goes through this one place, and main() saves or prints nothing else. `run` is a Runner (tests
+    pass a fake)."""
+    how, kern = kernel_messages(run, allow_root, which)
+    irqs, excerpt = nobody_cared(kern)
+    rc, ints = run(["cat", "/proc/interrupts"])
+    sections = []
+    summary = ["Made %s by %s %s." % (now.strftime("%Y-%m-%d %H:%M:%S"), PROG, VERSION),
+               "Kernel messages from: %s" % how]
+    if irqs:
+        summary.append("Interrupt problem: irq %s: nobody cared (the kernel turned that interrupt off)."
+                       % ", ".join(irqs))
+        rows = interrupt_rows(ints, irqs)
+        if rows:
+            summary.append("Those interrupts in /proc/interrupts:\n" + "\n".join(rows))
+    elif how == "unavailable":
+        summary.append("Kernel messages could not be read, so interrupt problems were not checked.")
+    else:
+        summary.append("No 'irq NN: nobody cared' in the kernel messages.")
+    summary.append(LEFT_OUT)
+    rc_f, failed = run(["systemctl", "--failed", "--no-pager", "--no-legend", "--plain"])
+    failed_units = [l.split()[0] for l in failed.splitlines() if l.strip() and rc_f == 0]
+    cd_units = [u for u in failed_units if CD_LOOP_RE.match(u)]
+    failed_units = [u for u in failed_units if not CD_LOOP_RE.match(u)]
+    if rc_f != 0:
+        why = (failed.strip().splitlines() or ["no answer"])[0][:200]
+        summary.append("Failed system units: could not be checked (%s)" % why)
+    else:
+        summary.append("Failed system units: %s" % (", ".join(failed_units) if failed_units else "none"))
+    if cd_units:
+        summary.append("(Left out, harmless: %s - the CD drive loop attach, virtual CD only.)" % ", ".join(cd_units))
+    sections.append(("Summary", "\n".join(summary)))
+    sections.append(("This computer", machine(dmi)))
+    if irqs:
+        sections.append(("Kernel messages around 'nobody cared'", excerpt))
+    sections.append(("Graphics driver", graphics(run, which, sysfs)))
+    for title, argv in COMMANDS:
+        if argv is None:
+            if which("journalctl"):
+                how_q, out = quick_panel_log(run)
+                title = "%s (%s)" % (title, how_q)
+            else:
+                out = "(journalctl is not installed)"
+        elif argv[:2] == ["cat", "/proc/interrupts"]:
+            out = ints
+        elif argv[0] != "cat" and not which(argv[0]):
+            out = "(%s is not installed)" % argv[0]
+        else:
+            out = run(argv)[1]
+            if title == "Failed system units":
+                out = drop_cd_loop(out)
+        sections.append((title, clip(out.rstrip(), SECTION_LIMIT)))
+    sections.append(("Kernel messages (%s)" % how, clip(kern.rstrip(), KERNEL_LIMIT)))
+    text = []
+    for title, body in sections:
+        text.append("=" * 78 + "\n" + title + "\n" + "=" * 78 + "\n" + (body.rstrip() or "(empty)") + "\n")
+    try:
+        return Scrubber(*known_identifiers(netfs, machine_id)).scrub(redact("\n".join(text)))
+    except Exception as e:  # never save the text unscrubbed; still save a report that says what happened
+        return "\n".join(("=" * 78, "Summary", "=" * 78, summary[0],
+                          SCRUB_FAILED % type(e).__name__, "")) + "\n"
+
+
+# ---------------------------------------------------------------- where to save
+def block_devices(run):
+    """Flat list of dicts from lsblk (one per disk and partition)."""
+    rc, out = run(["lsblk", "-J", "-l", "-b", "-o",
+                   "NAME,PATH,PKNAME,TYPE,FSTYPE,LABEL,UUID,PARTTYPE,MOUNTPOINT,TRAN,RM,HOTPLUG,SIZE"])
+    if rc != 0:
+        return []
+    try:
+        return json.loads(out).get("blockdevices", [])
+    except ValueError:
+        return []
+
+
+def cmdline_label(cmdline):
+    m = re.search(r"\barchisolabel=(\S+)", cmdline or "")  # older archiso boot option
+    return m.group(1) if m else ""
+
+
+def cmdline_uuid(cmdline):
+    """Yutu's boot entries use archisosearchuuid= (the ISO's iso9660 UUID), not archisolabel=."""
+    m = re.search(r"\barchisosearchuuid=(\S+)", cmdline or "")
+    return m.group(1) if m else ""
+
+
+def boot_disk(devs, run, cmdline=""):
+    """Kernel name of the disk Yutu started from, or ''."""
+    by_name = {d.get("name"): d for d in devs}
+    rc, src = run(["findmnt", "-n", "-o", "SOURCE", "/run/archiso/bootmnt"])
+    src = src.strip() if rc == 0 else ""
+    def disk(n):
+        d = by_name.get(n)
+        if not d:
+            return ""
+        if d.get("type") in ("disk", "loop", "rom"):  # loop: an image file used as a disk (tests); rom: a disc
+            return n
+        return d.get("pkname") or ""
+
+    if src and disk(os.path.basename(src)):
+        return disk(os.path.basename(src))
+    # Copied to RAM, nothing mounted: the one disk that carries the ISO. When the same ISO is on two
+    # disks (a disc, a loop device, a second stick) there is no telling which one Yutu started from,
+    # so '' (the same rule as report-on-boot-stick.sh, which the polkit rule asks).
+    label, uuid = cmdline_label(cmdline), cmdline_uuid(cmdline)
+    disks = set()
+    for d in devs:
+        if d.get("fstype") != "iso9660":
+            continue
+        if (label and d.get("label") == label) or (uuid and d.get("uuid") == uuid):
+            disks.add(disk(d.get("name")))
+    disks.discard("")
+    return disks.pop() if len(disks) == 1 else ""
+
+
+def stick_disk(devs, device):
+    """Kernel name of the disk for --stick DEVICE (a disk or one of its partitions), or ''."""
+    name = os.path.basename(os.path.realpath(device))
+    for d in devs:
+        if d.get("name") == name:
+            return (d.get("pkname") or name) if d.get("type") == "part" else name
+    return ""
+
+
+def _flag(v):
+    """lsblk JSON gives true/false (new) or "1"/"0" (old)."""
+    return v is True or v == 1 or str(v).strip().lower() in ("1", "true")
+
+
+def _usb_disk(disk):
+    """A USB drive or a removable card; never the computer's own internal disk."""
+    return disk.get("tran") == "usb" or _flag(disk.get("rm"))
+
+
+def candidates(devs, boot):
+    """[(kind, dev)] in the order to try: 'stick', 'drive', 'stick-efi'."""
+    by_name = {d.get("name"): d for d in devs}
+    stick, drives, efi = [], [], []
+    for d in devs:
+        if d.get("type") not in ("part", "disk") or not d.get("path"):
+            continue
+        fs = (d.get("fstype") or "").lower()
+        disk = d if d.get("type") == "disk" else by_name.get(d.get("pkname"), {})
+        disk_name = disk.get("name") or d.get("name")
+        if boot and disk_name == boot:
+            if fs == "vfat":
+                if (d.get("parttype") or "").lower() in ESP_TYPES:
+                    efi.append(("stick-efi", d))
+                else:
+                    stick.append(("stick", d))
+        elif fs in MAC_READABLE and _usb_disk(disk) and (d.get("parttype") or "").lower() not in ESP_TYPES:
+            # never another drive's boot (EFI) partition: other computers do not show it, and it is not ours
+            drives.append(("drive", d))
+    return stick + drives + efi
+
+
+def mount(dev, run):
+    """(mountpoint, we_mounted) or (None, False)."""
+    if dev.get("mountpoint"):
+        return dev["mountpoint"], False
+    rc, out = run(["udisksctl", "mount", "-b", dev["path"]], timeout=60)
+    if rc != 0:
+        return None, False
+    m = re.search(r" at (/.+?)\.?\s*$", out.strip())
+    if m:
+        return m.group(1), True
+    rc, out = run(["findmnt", "-n", "-o", "TARGET", "--source", dev["path"]])
+    return (out.strip().splitlines()[0], True) if rc == 0 and out.strip() else (None, False)
+
+
+def free_bytes(path):
+    """Free bytes, or None when the drive does not say (then the write itself is the test)."""
+    try:
+        st = os.statvfs(path)
+        return st.f_bavail * st.f_frsize
+    except OSError:
+        return None
+
+
+def write_file(folder, name, data):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    tmp = path + ".part"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:                   # a half-written file must not stay behind looking like a report
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    return path
+
+
+def old_reports(folder):
+    """This tool's reports in `folder`, oldest first (the names sort by date and time)."""
+    try:
+        return sorted(n for n in os.listdir(folder) if REPORT_RE.match(n))
+    except OSError:
+        return []
+
+
+def make_room(folder, need, where, free, log=None):
+    """Before writing one more report on the start-up stick: remove left-over half-written files, then only as
+    many of the oldest reports as the new one needs room for. Nothing is removed when even that would not make
+    it fit: the old reports stay, and the new one goes to the next place. Returns False in that case.
+    Only removes this tool's own files."""
+    log = log if log is not None else []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return True
+    for n in names:
+        if n.startswith("yutu-report-") and n.endswith(".part"):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(folder, n))
+    avail = free(where)
+    if avail is None or avail >= need:
+        return True
+    plan, gain = [], 0
+    for n in old_reports(folder):
+        if avail + gain >= need:
+            break
+        try:
+            st = os.stat(os.path.join(folder, n))
+        except OSError:
+            continue
+        gain += max(st.st_size, getattr(st, "st_blocks", 0) * 512)   # what removing it really frees
+        plan.append(n)
+    if avail + gain < need:
+        log.append("the new report does not fit on the stick even without the old reports; they are kept")
+        return False
+    for n in plan:
+        try:
+            os.remove(os.path.join(folder, n))
+            log.append("removed the old report %s to make room" % n)
+        except OSError as e:
+            log.append("could not remove %s: %s" % (n, plain(e)))
+            return False
+    return True
+
+
+def trim_old(folder, keep=KEEP_REPORTS, log=None, just_written=None):
+    """After a new report is safely written: keep only the newest `keep` reports on the start-up stick. The one
+    just written is one of them whatever its date says: a computer whose clock is behind names it "older"."""
+    log = log if log is not None else []
+    reports = [n for n in old_reports(folder) if n != just_written]
+    if just_written:
+        keep_others = keep - 1
+    else:
+        keep_others = keep
+    for n in reports[:max(0, len(reports) - keep_others)]:
+        try:
+            os.remove(os.path.join(folder, n))
+            log.append("removed the old report %s (only the newest %d are kept)" % (n, keep))
+        except OSError as e:
+            log.append("could not remove %s: %s" % (n, plain(e)))
+
+
+def plain(e):
+    """'no space left on device' rather than "[Errno 28] No space left on device: '/run/...'"."""
+    return e.strerror.lower() if isinstance(e, OSError) and e.strerror else str(e)
+
+
+def save(data, name, devs, boot, run, home, free=free_bytes, log=None):
+    """Try every place in order. Returns (kind, path, label) or (None, None, None)."""
+    log = log if log is not None else []
+    for kind, dev in candidates(devs, boot):
+        where, ours = mount(dev, run)
+        if not where:
+            log.append("could not mount %s" % dev.get("path"))
+            continue
+        path = None
+        folder = os.path.join(where, FOLDER)
+        need = len(data) + SPACE_MARGIN
+        stick = kind in ("stick", "stick-efi")
+        try:
+            room = make_room(folder, need, where, free, log=log) if stick else True
+            avail = free(where)
+            if not room or (avail is not None and avail < need):
+                log.append("not enough free space on %s" % dev.get("path"))
+            else:
+                path = write_file(folder, name, data)
+                if stick:
+                    trim_old(folder, log=log, just_written=name)
+        except OSError as e:
+            log.append("could not write to %s: %s" % (dev.get("path"), plain(e)))
+            path = None
+        run(["sync"])
+        if ours:
+            rc, out = run(["udisksctl", "unmount", "-b", dev["path"]], timeout=60)
+            if rc != 0:  # the data is already synced; the next mount just sees a "not cleanly unmounted" flag
+                log.append("could not unmount %s: %s" % (dev.get("path"), out.strip()[:200]))
+        if path:
+            return kind, path, dev.get("label") or os.path.basename(dev.get("path", ""))
+    try:
+        return "home", write_file(home, name, data), ""
+    except OSError as e:
+        log.append("could not write to %s: %s" % (home, plain(e)))
+    return None, None, None
+
+
+def is_live(mark=None):
+    """True when Yutu runs from the USB drive: only then does the home folder go away at shutdown."""
+    return os.path.isdir(LIVE_MARK if mark is None else mark)
+
+
+def message(kind, path, label, live=False):
+    if kind == "stick":
+        return MSG_STICK
+    if kind == "stick-efi":
+        return MSG_STICK_EFI
+    if kind == "drive":
+        return MSG_DRIVE % label
+    if kind == "home":
+        return (MSG_HOME_LIVE if live else MSG_HOME) % os.path.basename(path)
+    return MSG_FAIL
+
+
+NOTE_SAVED_EMPTY = "Report saved, but almost empty"
+SAVED_EMPTY = ("The step that leaves out personal identifiers failed, so the report holds almost nothing. "
+               "Ask for help with this.")
+
+
+NOTE_EMPTY_WHY = "A step failed, so it holds almost nothing; ask for help."
+
+
+def scrub_failed(text):
+    """True when build_report had to leave everything out (see SCRUB_FAILED)."""
+    return SCRUB_FAILED.split("(", 1)[0] in text
+
+
+def notice(kind, path, label, live=False, can_open=True):
+    """(title, body) for the notification popup: short enough to be read whole, and naming the file.
+    live: Yutu runs from the USB drive. can_open: a click on the notice opens the report."""
+    name = os.path.basename(path or "") or "yutu-report.txt"
+    n = 0 if can_open else 1
+    if kind == "stick":
+        return NOTE_SAVED, NOTE_STICK % name + NEXT_STICK[n]
+    if kind == "stick-efi":
+        return NOTE_SAVED, NOTE_STICK % name + NEXT_STICK_EFI[n]
+    if kind == "drive":
+        label = label or "USB"
+        short = label if len(label) <= LABEL_MAX else label[:LABEL_MAX - 1] + "\u2026"
+        return NOTE_SAVED, NOTE_DRIVE % (short, name) + NEXT_DRIVE[n]
+    if kind == "home":
+        return NOTE_SAVED, NOTE_HOME % name + NEXT_HOME[n] + (NEXT_HOME_LIVE if live else "")
+    return NOTE_FAILED
+
+
+def notify(title, body, run, which=shutil.which, replace_id="", expire_ms=None, action=False):
+    """Show a desktop notification; returns its id ('' when none could be shown).
+    action: a click on it means "open". Then this waits until the notice is closed and returns True when it was
+    clicked, else False (the same way yutu-shot opens a picture)."""
+    if not which("notify-send"):
+        return False if action else ""
+    argv = ["notify-send", "--app-name=%s" % APP_NAME, "--icon=%s" % ICON, "--print-id"]
+    if replace_id:
+        argv.append("--replace-id=%s" % replace_id)
+    if expire_ms is not None:
+        argv.append("--expire-time=%d" % expire_ms)
+    if action:
+        argv += ["--action=default=Open", "--wait"]
+    argv += [title, body]
+    rc, out = run(argv, timeout=10 + (expire_ms or 0) // 1000 if action else 10)
+    if action:
+        return rc == 0 and "default" in out.split()
+    return out.strip() if rc == 0 and out.strip().isdigit() else ""
+
+
+# ---------------------------------------------------------------- one run at a time, and reading the result
+def session_dir(env):
+    """The login session's own folder in memory (only this user can read it), or ''."""
+    d = env.get("XDG_RUNTIME_DIR") or ""
+    return d if os.path.isabs(d) and os.path.isdir(d) else ""
+
+
+def take_turn(env):
+    """An open file that marks this run as the only one, None when another run holds it, or '' when there is no
+    place to mark it (then the run just goes on). The system lets go of it when the run ends, however it ends."""
+    where = session_dir(env)
+    if not where:
+        return ""
+    try:
+        f = open(os.path.join(where, "yutu-report.lock"), "a", encoding="utf-8")
+    except OSError:
+        return ""
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    except OSError:
+        f.close()
+        return ""
+    return f
+
+
+def end_turn(turn):
+    if turn:
+        turn.close()
+
+
+def reading_copy(data, name, env):
+    """Path of a read-only copy to open ('' when there is none). The USB stick is unmounted after writing, so
+    the saved file itself is out of reach. Only the newest copy is kept."""
+    where = session_dir(env)
+    if not where:
+        return ""
+    folder = os.path.join(where, "yutu-report")
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        for n in old_reports(folder):
+            os.remove(os.path.join(folder, n))
+        path = os.path.join(folder, name)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except OSError:
+        return ""
+    return path
+
+
+def open_report(path, popen=subprocess.Popen):
+    """Open the report in the text app. It may run on after this program has ended."""
+    try:
+        popen(["xdg-open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+              start_new_session=True)
+    except OSError as e:
+        sys.stderr.write("%s: could not open the report: %s\n" % (PROG, e))
+        return False
+    return True
+
+
+# ---------------------------------------------------------------- main
+def main(argv=None, run=None, which=shutil.which, env=None, now=None, live=None, popen=subprocess.Popen):
+    env = os.environ if env is None else env
+    ap = argparse.ArgumentParser(prog=PROG, description="Save a plain text report about this computer, "
+                                 "on the Yutu USB stick when possible. Known Wi-Fi network names, hardware addresses, "
+                                 "Bluetooth device names, serial numbers, the machine id and passwords or keys "
+                                 "are left out (shown as stand-ins such as [wifi name 1] or [address 2]).")
+    ap.add_argument("--version", action="version", version="%s %s" % (PROG, VERSION))
+    ap.add_argument("--print", dest="to_stdout", action="store_true", help="print the report instead of saving it (the same text, with the same things left out)")
+    ap.add_argument("--no-root", action="store_true", help="never ask for a password (skip pkexec)")
+    ap.add_argument("--quiet", action="store_true", help="no desktop notifications")
+    ap.add_argument("--stick", metavar="DEVICE", help="treat this disk (or a partition of it) as the start-up "
+                    "stick, e.g. an image file attached with 'losetup -P' for a check")
+    args = ap.parse_args(argv)
+    run = run or Runner()
+    now = now or datetime.datetime.now()
+    say = ((lambda t, b, **kw: "") if args.quiet or args.to_stdout
+           else (lambda t, b, **kw: notify(t, b, run, which, **kw)))
+
+    if args.to_stdout:
+        text = build_report(run, now, which, allow_root=not args.no_root)
+        try:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+        except BrokenPipeError:             # 'yutu-report --print | head' stopped reading: that is fine
+            with contextlib.suppress(OSError):
+                os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 3 if scrub_failed(text) else 0
+    turn = take_turn(env)
+    if turn is None:
+        sys.stderr.write("%s: %s\n" % (PROG, MSG_BUSY))
+        say(*NOTE_BUSY)
+        return 0
+    nid = say(*NOTE_WORKING, expire_ms=WORKING_EXPIRE_MS)
+    try:
+        data = build_report(run, now, which, allow_root=not args.no_root).encode("utf-8")
+        name = "yutu-report-%s.txt" % now.strftime("%Y-%m-%d-%H%M%S")
+        devs = block_devices(run)
+        boot = stick_disk(devs, args.stick) if args.stick else boot_disk(devs, run, read_text("/proc/cmdline"))
+        home = env.get("HOME") or os.path.expanduser("~")
+        live = is_live() if live is None else live
+        log = []
+        kind, path, label = save(data, name, devs, boot, run, home, log=log)
+    except Exception:
+        say(*NOTE_BROKEN, replace_id=nid, expire_ms=NOTE_EXPIRE_MS)     # never leave "Saving a report" standing
+        raise
+    finally:
+        end_turn(turn)                                                  # the next click may start a new report
+    for line in log:
+        sys.stderr.write("%s: %s\n" % (PROG, line))
+    print(message(kind, path, label, live) + ("\n" + path if path else ""), flush=True)
+    copy = "" if args.quiet or not kind or not which("xdg-open") or not which("notify-send") \
+        else path if kind == "home" else reading_copy(data, name, env)
+    title, body = notice(kind, path, label, live, can_open=bool(copy))
+    empty = bool(kind) and scrub_failed(data.decode("utf-8", "replace"))
+    if empty:
+        sys.stderr.write("%s: %s\n" % (PROG, SAVED_EMPTY))
+        title, body = NOTE_SAVED_EMPTY, NOTE_EMPTY_WHY + " " + body
+    if copy:
+        if say(title, body, replace_id=nid, expire_ms=NOTE_EXPIRE_MS, action=True):
+            open_report(copy, popen)
+    else:
+        say(title, body, replace_id=nid, expire_ms=NOTE_EXPIRE_MS)
+    return (3 if empty else 0) if kind else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

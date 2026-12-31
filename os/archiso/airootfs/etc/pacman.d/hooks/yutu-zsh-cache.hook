@@ -1,0 +1,21 @@
+# remove from airootfs!
+# Yutu: a ready-made zsh completion index (.zcompdump) for the live user's home and /etc/skel, and a
+# compiled /etc/zsh/zshrc. Without the index the first Terminal builds it from about 1,000 files on the
+# live medium just after its prompt appears: the smoke test measured the first typed command running
+# 7.6 s after the prompt (builds #20-#24). With an index that matches the installed files compinit only
+# loads it. Made by an interactive shell with the system zsh setup, as a user's Terminal does, so the
+# index matches. Only at ISO build time (this hook is removed from the image afterwards); an index that
+# no longer matches is rebuilt by zsh itself, as before.
+
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = zsh
+Target = grml-zsh-config
+
+[Action]
+Description = Making the Yutu zsh completion index...
+When = PostTransaction
+Depends = zsh
+Exec = /bin/sh /usr/local/share/yutu/zsh-cache.sh

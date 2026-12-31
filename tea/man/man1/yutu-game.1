@@ -1,0 +1,31 @@
+.TH "YUTU-GAME" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-game \- start a game the Yutu way
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-game GAME [GAME\-OPTIONS...]
+yutu\-game \-\-dry\-run GAME [GAME\-OPTIONS...]
+.fi
+.RE
+.SH "DESCRIPTION"
+While the game runs: Moon Mirror's game mode (heavy effects off, Gibbous power on mains), the game mode helper if installed, and on a laptop with two graphics chips the big card. Everything goes back when the game exits. Settings: Moon Mirror > Performance.
+.PP
+In the game store app, set a game's launch options to \fByutu\-game %command%\fR.
+.PP
+Other game stores (the launcher set up with yutu-stores) run in their own sandbox and cannot start yutu-game. Games made for another system still switch game mode on by themselves; for a native game from that launcher press SUPER + G.
+.SH "OPTIONS"
+.TP
+\fB\-\-dry\-run\fR
+show what would run, start nothing.
+.TP
+\fB\-\-help\fR
+show the help.
+.SH "FILES"
+.RS 4
+.nf
+/usr/local/share/yutu/games.md   the games guide
+.fi
+.RE
+.SH "SEE ALSO"
+moonphase(1), yutu-bench(1), yutu-stores(1)

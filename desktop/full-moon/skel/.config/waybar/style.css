@@ -1,0 +1,148 @@
+/* Yutu OS - Full Moon bar style.
+ * Ink-blue text on moon white. The brush font "Ma Shan Zheng" is used
+ * ONLY for the 玉兔 seal; everything else (the clock too) uses a plain UI font so
+ * small text stays easy to read.
+ * Palette (Yuehua): moon white #F3F8FD, pale blue #DCEBFA, light blue #3A8AC7,
+ * ink blue #16283C, slate #4C6178, deep blue #39739F, cinnabar red #B23A33 (accent only).
+ */
+
+* {
+    font-family: "Noto Sans", "Noto Sans CJK SC", "Noto Color Emoji", sans-serif;
+    font-size: 13px;
+    min-height: 0;
+    border: none;
+    border-radius: 0;
+}
+
+window#waybar {
+    background: rgba(243, 248, 253, 0.96);          /* moon white */
+    color: #16283C;                               /* ink blue */
+    border: 1px solid rgba(58, 138, 199, 0.35);  /* blue-light rim */
+    border-radius: 12px;
+}
+
+tooltip {
+    background: #F3F8FD;
+    color: #16283C;
+    border: 1px solid #3A8AC7;
+    border-radius: 8px;
+}
+
+#custom-yutu {
+    font-family: "Ma Shan Zheng", "Noto Serif CJK SC", serif;
+    font-size: 18px;
+}
+
+#custom-yutu {
+    color: #F3F8FD;
+    background: #39739F;   /* deep blue seal */
+    padding: 0 14px;
+    margin: 4px 0 4px 4px;
+    border-radius: 9px;
+}
+
+#clock {
+    color: #16283C;
+    padding: 0 12px;
+    margin: 4px 0;
+    border-radius: 8px;
+    /* Digits in the plain UI font: brush strokes fuse "11:55" (docs/DESIGN.md 1.1). */
+    font-family: "Inter", "Noto Sans", "Noto Sans CJK SC", sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#workspaces button {
+    color: #4C6178;        /* slate */
+    padding: 0 4px;        /* compact: glyph only, name in the tooltip */
+    margin: 4px 1px;
+    min-width: 0;
+    border-radius: 8px;
+    background: transparent;
+}
+
+#workspaces button.empty {
+    color: rgba(76, 97, 120, 0.6);
+}
+
+#workspaces button.active {
+    color: #101E2D;
+    background: #8CC4EE;   /* a soft blue moon */
+}
+
+#workspaces button.urgent {
+    color: #F3F8FD;
+    background: #B23A33;   /* cinnabar red, accent only */
+}
+
+#workspaces button:hover {
+    background: rgba(58, 138, 199, 0.25);
+}
+
+#power-profiles-daemon,
+#bluetooth,
+#pulseaudio,
+#network,
+#backlight,
+#battery,
+#custom-notifications,
+#custom-quick,
+#custom-power,
+#tray {
+    color: #16283C;
+    padding: 0 9px;
+    margin: 4px 0;
+    border-radius: 8px;
+    transition: background-color 120ms ease-out;
+}
+
+/* A fixed cell per icon from the first frame, so an icon whose text arrives late never pushes its neighbours
+ * (build #14 pictures 40-43). The tray, the power mode and the bell stay leftmost on the right: they come in
+ * last, and growing at the left edge moves nothing that is already there. */
+#power-profiles-daemon,
+#bluetooth,
+#pulseaudio,
+#network,
+#backlight,
+#battery,
+#custom-notifications,
+#custom-quick,
+#custom-power {
+    min-width: 16px;
+}
+
+/* The bell, the sliders and the power glyph from the symbols font, on the same line as the other icons (the power
+ * glyph sat higher in the text font). */
+#custom-notifications,
+#custom-quick,
+#custom-power {
+    font-family: "Symbols Nerd Font", "Noto Sans", sans-serif;
+}
+
+/* Every clickable item answers the pointer, so a click never feels dead. */
+#custom-yutu:hover,
+#clock:hover,
+#power-profiles-daemon:hover,
+#bluetooth:hover,
+#pulseaudio:hover,
+#network:hover,
+#backlight:hover,
+#battery:hover,
+#custom-notifications:hover,
+#custom-quick:hover,
+#custom-power:hover {
+    background: rgba(58, 138, 199, 0.25);
+}
+
+#custom-power { color: #39739F; margin-right: 4px; }   /* deep blue */
+#bluetooth.off,
+#bluetooth.disabled,
+#pulseaudio.muted { color: rgba(76, 97, 120, 0.55); }
+
+#power-profiles-daemon.performance { color: #39739F; }  /* Gibbous: deep blue */
+#power-profiles-daemon.balanced    { color: #3A8AC7; }  /* Half Moon: light blue */
+#power-profiles-daemon.power-saver { color: #2B6FAB; }  /* Crescent: blue */
+
+#network.disconnected { color: #4C6178; }
+#battery.warning      { color: #39739F; }
+#battery.critical     { color: #B23A33; }

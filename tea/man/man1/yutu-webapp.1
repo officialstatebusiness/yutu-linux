@@ -1,0 +1,31 @@
+.TH "YUTU-WEBAPP" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-webapp \- keep a website as its own app
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-webapp add NAME URL | list | open NAME | remove NAME [\-\-forget]
+.fi
+.RE
+.SH "DESCRIPTION"
+Each website you add gets an entry in the app list and the dock, its own window with no tabs or address bar, and its own storage, so signing in to one does not sign in the browser or the others. A link to another site opens in the normal web browser. If the web view is not installed, the site opens in the normal browser and the tool says so. Nothing exists until you add one.
+.SH "COMMANDS"
+.TP
+\fBadd NAME URL\fR
+add a website to the app list.
+.TP
+\fBlist\fR
+show the ones added.
+.TP
+\fBopen NAME\fR
+open its window (the app list runs this).
+.TP
+\fBremove NAME\fR
+take it off the app list; its sign-ins are kept.
+.SH "OPTIONS"
+.TP
+\fB\-\-forget\fR
+with remove, also delete its sign-ins and saved data.
+.TP
+\fB\-\-help\fR
+show the help.

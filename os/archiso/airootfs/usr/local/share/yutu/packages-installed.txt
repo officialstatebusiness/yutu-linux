@@ -1,0 +1,63 @@
+# Yutu packages that yutu-install adds to the installed system (official repos only).
+# The game store app and the closed-source graphics driver are NOT here: yutu-install asks about them separately.
+# One package per line, sorted (LC_ALL=C sort). Board support (bolt, fwupd, lm_sensors,
+# bluez, bluez-utils, alsa-ucm-conf, alsa-utils, sof-firmware) is also in packages.x86_64.
+# sof-firmware: built-in speakers and microphones on most laptops from 2019 on (Intel and AMD sound DSP);
+# archinstall does not always add it.
+alsa-ucm-conf
+alsa-utils
+bluez
+bluez-utils
+bolt
+brightnessctl
+btrfs-progs
+fastfetch
+fuzzel
+fwupd
+gamemode
+greetd
+greetd-tuigreet
+hyprland
+hyprpaper
+hyprpolkitagent
+kernel-modules-hook
+kitty
+lib32-gamemode
+lib32-mesa
+lib32-vulkan-intel
+lib32-vulkan-radeon
+lm_sensors
+mako
+mangohud
+mesa
+networkmanager
+noto-fonts
+noto-fonts-cjk
+noto-fonts-emoji
+pacman-contrib
+pipewire
+pipewire-alsa
+pipewire-pulse
+plymouth
+power-profiles-daemon
+python
+reflector
+snapper
+sof-firmware
+ttf-sarasa-gothic
+vulkan-intel
+vulkan-radeon
+waybar
+wireplumber
+wpa_supplicant
+xdg-desktop-portal-gtk
+xdg-desktop-portal-hyprland
+zram-generator
+
+# --- Moon Mirror + gaming (game mode, Moon Gate session, shader wallpapers) ---
+gamescope
+python-gobject
+libadwaita
+gtk4-layer-shell
+python-opengl
+python-cairo

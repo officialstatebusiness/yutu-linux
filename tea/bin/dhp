@@ -1,0 +1,350 @@
+#!/usr/bin/env bash
+# dhp - Da Hong Pao, the Yutu OS service helper.
+#
+# A friendly front-end over systemctl. It does NOT replace systemd: every
+# action is passed straight to systemctl, so services behave exactly as on
+# any Arch system. dhp only adds tea names, grouping and colour.
+#
+# Tea names come from tea-names.conf (see "dhp --help").
+
+set -euo pipefail
+
+readonly DHP_VERSION="1.0"
+readonly PROG="dhp"
+
+# ---------------------------------------------------------------- colours ---
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    C_RESET=$'\e[0m'
+    C_BOLD=$'\e[1m'
+    C_WHITE=$'\e[38;2;244;241;234m'   # porcelain white
+    C_BLUE=$'\e[38;2;110;155;209m'    # porcelain blue-light
+    C_SILVER=$'\e[38;2;201;206;214m'  # moon silver
+    C_JADE=$'\e[38;2;95;163;126m'     # jade
+    C_AMBER=$'\e[38;2;168;101;42m'    # tea amber
+    C_RED=$'\e[38;2;178;58;51m'       # cinnabar red (errors only)
+else
+    C_RESET="" C_BOLD="" C_WHITE="" C_BLUE="" C_SILVER="" C_JADE="" C_AMBER="" C_RED=""
+fi
+
+say()  { printf '%s\n' "$*"; }
+info() { printf '%s%s%s\n' "$C_BLUE" "$*" "$C_RESET"; }
+warn() { printf '%s%s:%s %s\n' "$C_AMBER" "$PROG" "$C_RESET" "$*" >&2; }
+die()  { printf '%s%s:%s %s\n' "$C_RED" "$PROG" "$C_RESET" "$*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+${C_BOLD}dhp${C_RESET} - Da Hong Pao, the Yutu service helper (a friendly face for systemctl)
+
+Usage:
+  dhp list                     Show Yutu services by group, with tea names
+  dhp status  <tea or unit>    Show a service's status
+  dhp start   <tea or unit>    Start a service now
+  dhp stop    <tea or unit>    Stop a service now
+  dhp restart <tea or unit>    Restart a service
+  dhp enable  <tea or unit>    Start a service at every boot (add --now to start it too)
+  dhp disable <tea or unit>    Stop starting a service at boot (add --now to stop it too)
+  dhp brew [--user]            Reload unit files after editing them (systemctl daemon-reload)
+  dhp --help | --version
+
+Options:
+  -y, --yes   Do not ask before stopping or disabling an important service
+  --now       With enable/disable: also start/stop the service right away
+
+A tea name can be typed in any case, with or without spaces or dashes:
+  dhp status lapsang-souchong     dhp restart "Full Moon"     dhp status pu-erh
+Any normal unit name also works:  dhp status sshd.service
+
+Tea names are read from (first one found):
+  \$DHP_TEA_NAMES, ~/.config/yutu/tea-names.conf, /usr/local/share/yutu/tea-names.conf
+Changing services usually needs admin rights; systemd will ask for your password.
+EOF
+}
+
+# ------------------------------------------------------------- tea names ---
+T_GROUP=() T_NAME=() T_UNIT=() T_NOTE=()
+
+trim() {
+    local s=$1
+    s="${s#"${s%%[![:space:]]*}"}"
+    s="${s%"${s##*[![:space:]]}"}"
+    printf '%s' "$s"
+}
+
+norm() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d ' _-'
+}
+
+valid_unit() {
+    local re='^[-A-Za-z0-9@._:]+$'
+    [[ "$1" =~ $re ]]
+}
+
+names_file() {
+    local here candidate
+    here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    for candidate in \
+        "${DHP_TEA_NAMES:-}" \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/yutu/tea-names.conf" \
+        "/usr/local/share/yutu/tea-names.conf" \
+        "$here/../share/tea-names.conf"; do
+        if [[ -n "$candidate" && -r "$candidate" ]]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+load_names() {
+    local file line g n u d lineno=0
+    file="$(names_file)" || { warn "no tea-names.conf found; only plain unit names will work"; return 0; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        lineno=$((lineno + 1))
+        line="$(trim "$line")"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        IFS='|' read -r g n u d <<<"$line"
+        g="$(trim "${g:-}")" n="$(trim "${n:-}")" u="$(trim "${u:-}")" d="$(trim "${d:-}")"
+        if [[ -z "$n" || -z "$u" ]] || ! valid_unit "$u"; then
+            warn "$file line $lineno is not 'group | tea name | unit | note'; skipped"
+            continue
+        fi
+        T_GROUP+=("${g:-Other}") T_NAME+=("$n") T_UNIT+=("$u") T_NOTE+=("$d")
+    done <"$file"
+}
+
+# Resolve a tea name or unit into R_NAME, R_UNIT and R_USER (1 = user unit).
+R_NAME="" R_UNIT="" R_USER=0
+resolve() {
+    local query=$1 q i hits=() unit
+    q="$(norm "$query")"
+    [[ -n "$q" ]] || die "please name a tea or a unit"
+
+    for i in "${!T_NAME[@]}"; do
+        if [[ "$(norm "${T_NAME[$i]}")" == "$q" ]]; then hits=("$i"); break; fi
+    done
+    if [[ ${#hits[@]} -eq 0 ]]; then
+        for i in "${!T_NAME[@]}"; do
+            [[ "$(norm "${T_NAME[$i]}")" == "$q"* ]] && hits+=("$i")
+        done
+    fi
+    if [[ ${#hits[@]} -gt 1 ]]; then
+        local options=""
+        for i in "${hits[@]}"; do options+="  ${T_NAME[$i]}"$'\n'; done
+        die "\"$query\" matches more than one tea:"$'\n'"$options""Please type more of the name."
+    fi
+
+    if [[ ${#hits[@]} -eq 1 ]]; then
+        i=${hits[0]}
+        R_NAME="${T_NAME[$i]}"
+        unit="${T_UNIT[$i]}"
+    else
+        R_NAME=""
+        unit="$query"
+    fi
+
+    R_USER=0
+    if [[ "$unit" == user:* ]]; then R_USER=1; unit="${unit#user:}"; fi
+    if [[ "$unit" == -* && "$unit" != *.* ]]; then      # an option typed where a name goes (-.mount is a real unit)
+        die "\"$query\" is not an option of dhp (see: dhp --help)"
+    fi
+    valid_unit "$unit" || die "\"$query\" is not a known tea name or a valid unit name (see: dhp list)"
+    [[ "$unit" == *.* ]] || unit="$unit.service"
+    R_UNIT="$unit"
+    if [[ -z "$R_NAME" ]] && [[ "$(sctl show -p LoadState --value -- "$R_UNIT" 2>/dev/null || true)" == not-found ]]; then
+        local near
+        near="$(nearest_tea "$q")"
+        if [[ -n "$near" ]]; then
+            die "there is no tea or service called \"$query\". Did you mean $near? (see: dhp list)"
+        fi
+        die "there is no tea or service called \"$query\" (see: dhp list)"
+    fi
+}
+
+# The tea name closest to a mistyped one (same first letter, few letters apart), or nothing.
+nearest_tea() {
+    local q=$1 i n best="" best_d=3 d
+    for i in ${T_NAME[@]+"${!T_NAME[@]}"}; do
+        n="$(norm "${T_NAME[$i]}")"
+        [[ "${n:0:1}" == "${q:0:1}" ]] || continue
+        d="$(edit_distance "$q" "${n:0:${#q}}")"
+        if [[ $d -lt $best_d ]]; then best_d=$d best="${T_NAME[$i]}"; fi
+    done
+    printf '%s' "$best"
+}
+
+# Letters to change, add or remove to turn $1 into $2 (bash 3.2 safe: plain indexed arrays).
+edit_distance() {
+    local a=$1 b=$2 i j cost prev=() cur=()
+    for ((j = 0; j <= ${#b}; j++)); do prev[j]=$j; done
+    for ((i = 1; i <= ${#a}; i++)); do
+        cur=("$i")
+        for ((j = 1; j <= ${#b}; j++)); do
+            cost=1; [[ "${a:i-1:1}" == "${b:j-1:1}" ]] && cost=0
+            local del=$((prev[j] + 1)) ins=$((cur[j-1] + 1)) sub=$((prev[j-1] + cost)) m
+            m=$del; [[ $ins -lt $m ]] && m=$ins; [[ $sub -lt $m ]] && m=$sub
+            cur[j]=$m
+        done
+        prev=("${cur[@]}")
+    done
+    printf '%s' "${prev[${#b}]}"
+}
+
+sctl() {
+    if [[ "$R_USER" -eq 1 ]]; then systemctl --user "$@"; else systemctl "$@"; fi
+}
+
+label() {
+    if [[ -n "$R_NAME" ]]; then
+        printf '%s%s%s (%s)' "$C_BOLD$C_WHITE" "$R_NAME" "$C_RESET" "$R_UNIT"
+    else
+        printf '%s%s%s' "$C_BOLD$C_WHITE" "$R_UNIT" "$C_RESET"
+    fi
+}
+
+# Units that would cut off the desktop or the network if stopped by accident.
+is_important() {
+    case "$1" in
+        # display-manager.service is the login screen under its other name.
+        greetd.service|display-manager.service|NetworkManager.service|wpa_supplicant.service|iwd.service) return 0 ;;
+        dbus.service|dbus-broker.service|systemd-*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+confirm() {
+    local prompt=$1 answer
+    [[ "$ASSUME_YES" -eq 1 ]] && return 0
+    if [[ ! -t 0 ]]; then
+        die "$prompt - refusing without a terminal; add --yes if you are sure"
+    fi
+    printf '%s%s%s [y/N] ' "$C_AMBER" "$prompt" "$C_RESET"
+    read -r answer || answer=""
+    [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]]
+}
+
+# ------------------------------------------------------------- commands ---
+cmd_list() {
+    if ! command -v systemctl >/dev/null 2>&1; then die "systemctl not found (dhp runs on Yutu / systemd systems)"; fi
+    if [[ ${#T_NAME[@]} -eq 0 ]]; then say "No tea names loaded."; return 0; fi
+
+    local seen="" g i load active enabled colour unit user mark
+    say "${C_BOLD}${C_WHITE}Da Hong Pao - Yutu services${C_RESET}"
+    for g in "${T_GROUP[@]}"; do
+        [[ "|$seen|" == *"|$g|"* ]] && continue
+        seen+="|$g"
+        say ""
+        say "${C_BLUE}${C_BOLD}$g${C_RESET}"
+        for i in "${!T_NAME[@]}"; do
+            [[ "${T_GROUP[$i]}" == "$g" ]] || continue
+            unit="${T_UNIT[$i]}" user=0
+            if [[ "$unit" == user:* ]]; then user=1; unit="${unit#user:}"; fi
+            R_USER=$user
+            load="$(sctl show -p LoadState --value "$unit" 2>/dev/null || true)"
+            if [[ "$load" == "not-found" || -z "$load" ]]; then
+                active="not installed" enabled="" colour="$C_SILVER" mark="○"
+            else
+                active="$(sctl is-active "$unit" 2>/dev/null || true)"
+                enabled="$(sctl is-enabled "$unit" 2>/dev/null || true)"
+                case "$active" in
+                    active)                colour="$C_JADE"   mark="●" ;;
+                    failed)                colour="$C_RED"    mark="✕" ;;
+                    activating|reloading)  colour="$C_AMBER"  mark="◐" ;;
+                    *)                     colour="$C_SILVER" mark="○" ;;
+                esac
+            fi
+            [[ $user -eq 1 ]] && unit="$unit (user)"
+            printf '  %s%s%s %-18s %-36s %s%-13s%s %-9s %s%s%s\n' \
+                "$colour" "$mark" "$C_RESET" "${T_NAME[$i]}" "$unit" \
+                "$colour" "${active:-unknown}" "$C_RESET" "${enabled:-}" \
+                "$C_SILVER" "${T_NOTE[$i]}" "$C_RESET"
+        done
+    done
+    R_USER=0
+}
+
+cmd_status() {
+    resolve "$1"
+    say "$(label)"
+    local rc=0
+    sctl status --no-pager -- "$R_UNIT" || rc=$?
+    # systemctl status exits 3 for a stopped unit; that is not an error here.
+    [[ $rc -eq 0 || $rc -eq 3 ]] || exit "$rc"
+}
+
+cmd_action() {
+    local action=$1 target=$2 verb
+    resolve "$target"
+    case "$action" in
+        start)   verb="Brewing" ;;
+        stop)    verb="Letting it cool:" ;;
+        restart) verb="Re-steeping" ;;
+        enable)  verb="Adding to the morning pot:" ;;
+        disable) verb="Taking off the morning pot:" ;;
+    esac
+    if [[ "$action" =~ ^(stop|restart|disable)$ ]] && is_important "$R_UNIT"; then
+        confirm "$R_UNIT is important (desktop, network or system). Really $action it?" \
+            || { say "Left as it was."; return 0; }
+    fi
+    say "$verb $(label)"
+    local extra=() rc=0
+    if [[ "$NOW" -eq 1 ]]; then
+        if [[ "$action" =~ ^(enable|disable)$ ]]; then
+            extra+=(--now)
+        else
+            warn "--now only changes enable and disable; $action already happens right away"
+        fi
+    fi
+    sctl "$action" ${extra[@]+"${extra[@]}"} -- "$R_UNIT" || rc=$?
+    if [[ $rc -ne 0 ]]; then
+        warn "$action did not finish for $R_UNIT (systemctl said why above). See what happened with: dhp status ${R_NAME:-$R_UNIT}"
+        exit "$rc"
+    fi
+    info "Done."
+}
+
+cmd_brew() {
+    if [[ "${1:-}" == "--user" ]]; then
+        systemctl --user daemon-reload
+    else
+        systemctl daemon-reload
+    fi
+    info "Fresh leaves in the pot: unit files reloaded."
+}
+
+# ----------------------------------------------------------------- main ---
+main() {
+    ASSUME_YES=0 NOW=0
+    local args=() a
+    for a in "$@"; do
+        case "$a" in
+            -y|--yes) ASSUME_YES=1 ;;
+            --now)    NOW=1 ;;
+            *)        args+=("$a") ;;
+        esac
+    done
+    set -- ${args[@]+"${args[@]}"}
+
+    local cmd="${1:-}"
+    [[ $# -gt 0 ]] && shift
+
+    case "$cmd" in
+        ""|-h|--help|help) usage; return 0 ;;
+        -V|--version|version) say "dhp (Da Hong Pao) $DHP_VERSION"; return 0 ;;
+    esac
+
+    command -v systemctl >/dev/null 2>&1 || die "systemctl not found (dhp runs on Yutu / systemd systems)"
+    load_names
+
+    case "$cmd" in
+        list|ls) cmd_list ;;
+        status|start|stop|restart|enable|disable)
+            [[ $# -ge 1 ]] || die "usage: dhp $cmd <tea name or unit>"
+            # Allow unquoted multi-word tea names: dhp status Lapsang Souchong
+            if [[ "$cmd" == status ]]; then cmd_status "$*"; else cmd_action "$cmd" "$*"; fi
+            ;;
+        brew) cmd_brew "${1:-}" ;;
+        *) warn "unknown command: $cmd"; usage >&2; exit 2 ;;
+    esac
+}
+
+main "$@"

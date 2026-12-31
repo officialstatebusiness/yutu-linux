@@ -1,0 +1,64 @@
+{
+  "name": "Qingci 青瓷",
+  "colors": {
+    "background": "#B9D1C2",
+    "surface": "#E4EDE6",
+    "text": "#1F2F2A",
+    "muted": "#4E6A60",
+    "accent": "#5E8E7C",
+    "accent2": "#3F6F62",
+    "accent3": "#B8322A",
+    "urgent": "#B23A33"
+  },
+  "wallpaper": {
+    "kind": "image",
+    "file": "/usr/local/share/moonmirror/wallpapers/celadon-crackle.png",
+    "fit": "cover"
+  },
+  "bar": {
+    "style": "pill",
+    "height": 32,
+    "opacity": 0.9,
+    "left": [
+      "yutu",
+      "workspaces"
+    ],
+    "center": [
+      "clock",
+      "moonphase"
+    ],
+    "right": [
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "dots"
+  },
+  "windows": {
+    "gaps_in": 8,
+    "gaps_out": 18,
+    "border_size": 1,
+    "rounding": 18,
+    "rounding_power": 3.0,
+    "border_colors": [
+      "#3F6F62",
+      "#5E8E7C"
+    ],
+    "border_angle": 45,
+    "inactive_border": "#4E6A6033",
+    "inactive_opacity": 1.0,
+    "blur": false,
+    "shadow": true,
+    "shadow_range": 20,
+    "shadow_color": "#1F2F2A2A"
+  },
+  "animations": {
+    "style": "calm",
+    "speed": 1.0
+  },
+  "fonts": {
+    "title": "Ma Shan Zheng"
+  },
+  "version": 1
+}

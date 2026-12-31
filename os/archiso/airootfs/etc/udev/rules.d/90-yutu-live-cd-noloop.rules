@@ -1,0 +1,14 @@
+# Yutu live medium: no loop device for the optical disc Yutu started from.
+#
+# When the UEFI boot loader (systemd-boot) started from a disc in an optical drive,
+# udev's blkid sees the ISO's GPT written for 512-byte sectors on a 2048-byte-sector
+# drive and sets ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP=1; systemd's 99-systemd.rules
+# then pulls in systemd-loop@<sr0>.service to show those partitions through a loop
+# device. The live system does not need them (archiso mounts the ISO itself by its
+# UUID), the attach fails on it (build #16 VM check), and the failed unit
+# leaves "systemctl is-system-running" at "degraded". Seen in the VM, whose boot
+# disc is a virtual CD; a real computer started from a burned DVD would do the same.
+# Never matches a USB stick (not an optical drive) or a disc Yutu did not start from
+# (blkid only sets the value for the disc that holds the boot loader's partition).
+# Runs after 60-persistent-storage.rules (blkid) and before 99-systemd.rules.
+SUBSYSTEM=="block", ENV{ID_CDROM}=="1", ENV{ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP}=="1", ENV{ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP}=""

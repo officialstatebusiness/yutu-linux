@@ -1,0 +1,35 @@
+#!/usr/bin/python3 -I
+"""yutu-dock: Yutu's dock along the bottom of the screen and the full-screen app grid.
+
+    yutu-dock                 open or close the app grid (Super + D, the bar's 玉兔 seal)
+    yutu-dock grid [toggle|open|close]
+    yutu-dock reload | quit
+    yutu-dock open ID         open an app; the dock shows a notice when it cannot start
+    yutu-dock web [LINK...]   open the default web browser (the "Web browser" entry)
+    yutu-dock daemon          the dock itself (yutu-dock.service)
+
+-I (isolated): starts fast from a key and never picks up modules from the current folder.
+Only `yutu-dock daemon` loads GTK; every other command is plain Python.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for lib in (os.environ.get("YUTU_DOCK_LIB"), "/usr/local/lib/yutu-dock", os.path.join(HERE, "..", "lib", "yutu-dock")):
+    if lib and os.path.isfile(os.path.join(lib, "yutudock", "__init__.py")):
+        sys.path.insert(0, os.path.abspath(lib))
+        break
+
+# gtk4-layer-shell must be loaded before GTK itself (same rule as yutu-quick, Moon Mirror's desk and Askaroo).
+if len(sys.argv) > 1 and sys.argv[1] == "daemon" and sys.platform.startswith("linux"):
+    import ctypes
+    for name in ("libgtk4-layer-shell.so.0", "libgtk4-layer-shell.so"):
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+            break
+        except OSError:
+            continue
+
+from yutudock.proto import main  # noqa: E402
+
+sys.exit(main())

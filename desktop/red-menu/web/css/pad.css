@@ -1,0 +1,21 @@
+/* Controller tester, two-player guide, sleep timer warning, guest badge. Drawn on lock.js's panel (people.css). */
+.pt-wrap .yp { width: min(94vw, max(360px, calc(var(--u) * 1040))); }
+.pt-svg { display: block; width: 100%; max-height: 46vh; margin: 8px 0; }
+.pt-body { fill: #2a0a10; stroke: #ff5a64; stroke-width: 2; }
+.pt-well { fill: #12020a; stroke: rgba(255, 90, 100, .6); stroke-width: 2; }
+.pt-knob, .pt-key { fill: #6a1a24; stroke: #ffb0b4; stroke-width: 1.5; }
+.pt-click { fill: transparent; }
+.pt-knob.lit, .pt-key.lit { fill: #fff; stroke: #ff2430; stroke-width: 3; }
+.pt-line { fill: none; stroke: #ffb0b4; stroke-width: 3; }
+.pt-word { fill: #ff9aa0; font-size: 12px; }
+.pt-steps { display: flex; flex-wrap: wrap; gap: max(10px, calc(var(--u) * 16)); }
+.pt-step { flex: 1 1 160px; margin: 0; padding: 10px; border: 1px solid rgba(255, 90, 100, .5); border-radius: 10px; }
+.pt-step svg { display: block; width: 100%; max-height: 90px; }
+.pt-list { margin: max(10px, calc(var(--u) * 16)) 0; }
+.pt-list p { margin: 0 0 6px; padding: 6px 12px; border: 1px solid rgba(255, 90, 100, .5); border-radius: 8px; }
+.pt-list p.lit { background: #7a0d18; border-color: #fff; }
+#sleepfade { position: fixed; inset: 0; z-index: 229; background: #000; opacity: 0; pointer-events: none; transition: opacity 1s linear; }
+.yp-wrap.st-warn { z-index: 230; background: transparent; }
+.st-count { font-size: 2em; }
+#guestbadge { position: fixed; z-index: 60; left: 50%; top: 8px; transform: translateX(-50%); font: inherit; font-size: max(13px, calc(var(--u) * 18));
+  color: #fff; background: #7a0d18; border: 2px solid #ffb0b4; border-radius: 99px; padding: 4px 16px; cursor: pointer; }

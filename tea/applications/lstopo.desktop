@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Hidden: a developer tool that draws the CPU and cache layout.
+Type=Application
+Name=Hardware Locality lstopo
+Exec=lstopo
+NoDisplay=true

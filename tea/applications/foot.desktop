@@ -1,0 +1,19 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name for every user: the
+# live user and the installed system alike, and users added later, with no per-user copy to go stale).
+# Hidden: the grid shows one Terminal entry (kitty.desktop, which opens foot first through 'yutu-ai terminal').
+# It stays a terminal emulator (category and argument keys kept), so programs that need a terminal still find foot.
+Type=Application
+Name=Terminal
+GenericName=Terminal
+Exec=foot
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+X-TerminalArgExec=--
+X-TerminalArgTitle=--title=
+X-TerminalArgAppId=--app-id=
+X-TerminalArgDir=--working-directory=
+X-TerminalArgHold=--hold
+NoDisplay=true

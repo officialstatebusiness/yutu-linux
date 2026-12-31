@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""yutu-update: fetch the listed updates for the downloads and updates screen, then run the given install step.
+
+  yutu-update --manifest FILE_OR_HTTPS [--then COMMAND ...]
+
+See lib/yutumenu/updater.py for the list's form and the rules it keeps.
+"""
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for candidate in (os.environ.get("YUTU_MENU_LIB"), os.path.join(HERE, "..", "lib"), os.path.join(HERE, "..", "lib", "yutu-menu"),
+                  "/usr/local/lib/yutu-menu"):
+    if candidate and os.path.isfile(os.path.join(candidate, "yutumenu", "__init__.py")):
+        sys.path.insert(0, os.path.abspath(candidate))
+        break
+
+from yutumenu import updater  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(updater.main())

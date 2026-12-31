@@ -1,0 +1,33 @@
+.TH "MOONPHASE" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+moonphase \- choose a power profile by moon phase
+.SH "SYNOPSIS"
+.RS 4
+.nf
+moonphase [status | list | crescent | half | gibbous]
+moonphase \-\-help
+.fi
+.RE
+.SH "DESCRIPTION"
+Yutu names its three power profiles after the moon:
+.IP \(bu 2
+\fICrescent\fR: power saver; quiet, long battery.
+.IP \(bu 2
+\fIHalf Moon\fR: balanced; the everyday default.
+.IP \(bu 2
+\fIGibbous\fR: performance, for games and builds (only on hardware that supports it).
+.PP
+With no word, \fBmoonphase\fR shows the current phase. \fBhalf moon\fR, \fBhalf\-moon\fR, \fBbalanced\fR, \fBpower\-saver\fR and \fBperformance\fR work too. No admin password is needed on a normal desktop session. The profiles come from the power profiles service (tea name Silver Needle).
+.SH "COMMANDS"
+.TP
+\fBlist\fR
+all phases, the current one marked, and which ones this machine has.
+.TP
+\fBcrescent\fR, \fBhalf\fR, \fBgibbous\fR
+switch to that phase.
+.SH "OPTIONS"
+.TP
+\fB\-\-help\fR
+show the help.
+.SH "SEE ALSO"
+dhp(1), gongfu(1), powerprofilesctl(1)

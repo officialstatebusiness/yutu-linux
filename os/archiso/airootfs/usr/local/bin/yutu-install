@@ -1,0 +1,959 @@
+#!/usr/bin/env bash
+#
+# yutu-install - install Yutu (Jade Rabbit) from the live medium.
+#
+# 1. Runs archinstall (the base system's official installer) for disks, users, kernel
+#    and bootloader.
+# 2. Then "Yutu-fies" the new system: multilib, the Full Moon desktop and
+#    gaming packages, an optional game store app, an optional graphics card
+#    driver (official repos only), Yutu branding, tea helpers and the Da Hong
+#    Pao boot splash.
+#    It also applies a board profile from /usr/local/share/yutu/boards/ when
+#    the motherboard matches, and sets the desktop's card order when there are
+#    two or more graphics cards (see /usr/local/share/yutu/dual-gpu.md).
+#
+# Usage:
+#   yutu-install                    full install (archinstall, then Yutu)
+#   yutu-install --apply-only DIR   only do step 2 on a system mounted at DIR
+#   yutu-install --dry-run ...      print what would be done, change nothing
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+set -euo pipefail
+
+SHARE=/usr/local/share/yutu
+PKG_LIST="$SHARE/packages-installed.txt"
+MANIFEST="$SHARE/manifest.txt"
+
+TARGET=""
+APPLY_ONLY=0
+DRY_RUN=0
+
+log()  { printf '\033[38;2;110;155;209m[yutu]\033[0m %s\n' "$*"; }
+warn() { printf '\033[38;2;168;101;42m[yutu] warning:\033[0m %s\n' "$*" >&2; }
+die()  { EXPLAINED=1; printf '\033[38;2;178;58;51m[yutu] error:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Every stop says why. die() explains its own. Anything else that ends the installer early (a command that
+# fails under set -e, anywhere) is named when it exits: the line, the command and how to go on.
+# The ERR trap only notes the failed command (-E: also inside functions); it prints nothing, because in a
+# $(...) whose failure the script handles itself it fires too, and that note never reaches this shell.
+EXPLAINED=0 FAILED_LINE="" FAILED_CMD=""
+set -E
+trap 'FAILED_LINE=$LINENO FAILED_CMD=$BASH_COMMAND' ERR
+stopped_early() {
+    local status=$1 again="sudo yutu-install"
+    if (( status == 0 || EXPLAINED )); then return 0; fi
+    [[ -z "$TARGET" ]] || again="sudo yutu-install --apply-only $TARGET"
+    if (( status == 130 )); then
+        printf '\033[38;2;178;58;51m[yutu] error:\033[0m stopped (Ctrl+C). To go on later: %s\n' "$again" >&2
+        return 0
+    fi
+    if [[ -n "$FAILED_CMD" ]]; then
+        printf '\033[38;2;178;58;51m[yutu] error:\033[0m stopped early: this step failed (status %s) at line %s of yutu-install:\n    %s\n' \
+            "$status" "$FAILED_LINE" "$FAILED_CMD" >&2
+    else    # bash stopped by itself (for example a name with no value, set -u) and said why on the line above
+        printf '\033[38;2;178;58;51m[yutu] error:\033[0m stopped early (status %s); the line above says where and why.\n' "$status" >&2
+    fi
+    printf '        Nothing after that step was done. When what it said above is fixed, run again: %s\n' "$again" >&2
+}
+trap 'stopped_early $?' EXIT
+# Ctrl+C: without this the shell is killed by the signal and the EXIT trap above never runs. A program that
+# is running at the time (pacman, archinstall) gets the Ctrl+C too and stops first; then the installer stops.
+trap 'exit 130' INT
+
+usage() {
+    sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# run COMMAND...   (prints instead of running in --dry-run mode)
+run() {
+    if (( DRY_RUN )); then
+        printf '  [dry-run] %q' "$1"; shift
+        (( $# )) && printf ' %q' "$@"
+        printf '\n'
+    else
+        "$@"
+    fi
+}
+
+in_target() { run arch-chroot "$TARGET" "$@"; }
+
+# ask_yes_no "question" default(y|n)
+ask_yes_no() {
+    local q="$1" def="$2" ans hint
+    [[ "$def" == y ]] && hint="[Y/n]" || hint="[y/N]"
+    read -r -p "$q $hint " ans || ans=""
+    ans="${ans:-$def}"
+    [[ "${ans,,}" == y || "${ans,,}" == yes ]]
+}
+
+# Live medium only: the package signing keys are set up in the background after
+# the desktop starts (pacman-init.service). archinstall (pacstrap) checks package
+# signatures with them, so wait until they are in place. "systemctl start" on that
+# oneshot unit returns only when the keys are ready (at once if they already are).
+# On an installed system there is no such unit and this does nothing.
+LIVE_MARK=/run/archiso
+LIVE_KEYS_UNIT=/etc/systemd/system/pacman-init.service
+wait_for_live_keys() {
+    [[ -e "$LIVE_MARK" || -e "$LIVE_KEYS_UNIT" ]] || return 0
+    command -v systemctl >/dev/null || return 0
+    systemctl is-active --quiet pacman-init.service && return 0
+    log "Getting the software keys ready... (this can take a minute or two on the live USB)"
+    run systemctl start pacman-init.service \
+        || die "the software keys could not be set up. See: systemctl status pacman-init.service"
+}
+
+# ------------------------------------------------------------ arguments
+while (( $# )); do
+    case "$1" in
+        --apply-only) APPLY_ONLY=1; TARGET="${2:-}"; [[ -n "$TARGET" ]] || die "--apply-only needs a directory"; shift 2 ;;
+        --dry-run)    DRY_RUN=1; shift ;;
+        -h|--help)    usage; exit 0 ;;
+        *)            usage; die "unknown option: $1" ;;
+    esac
+done
+
+(( EUID == 0 )) || die "please run as root: sudo yutu-install (the live user 'yutu' has sudo without a password)."
+for tool in arch-chroot pacman; do
+    command -v "$tool" >/dev/null || die "missing tool: $tool"
+done
+[[ -r "$PKG_LIST" ]] || die "missing $PKG_LIST (is this the Yutu live medium?)"
+
+# ------------------------------------------------------------ step 1: archinstall
+find_target() {
+    local d
+    for d in /mnt/archinstall /mnt; do
+        if mountpoint -q "$d" && [[ -x "$d/usr/bin/pacman" ]]; then
+            printf '%s\n' "$d"; return 0
+        fi
+    done
+    return 1
+}
+
+if (( ! APPLY_ONLY )); then
+    command -v archinstall >/dev/null || die "archinstall is not installed on this medium."
+    cat <<'EOF'
+
+  Yutu installer - step 1 of 2: archinstall
+
+  archinstall will now ask about disks, users and so on. Tips for Yutu:
+    * Disk layout: pick "btrfs" with the default subvolumes, and pick
+      "snapper" if archinstall offers btrfs snapshots (Pu-erh = btrfs + snapper).
+    * Profile: pick "Minimal". Yutu adds its own desktop (Full Moon) after.
+    * Audio: pick "pipewire" (Yutu adds it anyway if you skip this).
+    * Network: pick "Use NetworkManager" (Lapsang Souchong).
+    * Bootloader: pick "Grub". With btrfs + snapper it lets you start an
+      earlier snapshot from the boot menu if an update ever goes wrong.
+    * Do NOT pick a proprietary graphics driver here; step 2 offers it.
+    * When archinstall asks to chroot at the end, answer "no".
+
+EOF
+    read -r -p "Press Enter to start archinstall (Ctrl+C to stop) " _ || true
+    wait_for_live_keys
+    if (( DRY_RUN )); then
+        run archinstall
+    else
+        archinstall || die "archinstall did not finish. Nothing Yutu-specific was changed."
+    fi
+    TARGET="$(find_target || true)"
+    if [[ -z "$TARGET" ]]; then
+        warn "could not find the new system under /mnt/archinstall or /mnt."
+        read -r -p "Where is the new system mounted? (empty = stop) " TARGET || TARGET=""
+        [[ -n "$TARGET" ]] || die "stopped. Mount the new system and run: yutu-install --apply-only /mnt"
+    fi
+fi
+
+# ------------------------------------------------------------ check target
+TYPED="$TARGET"; TARGET="${TARGET%/}"    # the message shows what was typed: "/" itself became "" here
+[[ "$TARGET" == /* && "$TARGET" != "/" ]] || die "target must be an absolute path other than / (got '$TYPED')"
+[[ -d "$TARGET" ]] || die "$TARGET is not a directory"
+if (( ! DRY_RUN )); then
+    mountpoint -q "$TARGET" || die "$TARGET is not a mount point"
+    [[ -x "$TARGET/usr/bin/pacman" && -f "$TARGET/etc/pacman.conf" ]] || die "$TARGET does not look like an installed system"
+fi
+
+# The wrong system: the live USB itself (it has pacman too), a read-only mount, or (with --apply-only) a
+# system that neither archinstall nor Yutu set up, such as another Linux on a second disk.
+check_target_system() {
+    local src live opts
+    src="$(findmnt -no SOURCE -M "$TARGET" 2>/dev/null || true)"
+    live="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
+    if [[ "$TARGET" == /run/archiso || "$TARGET" == /run/archiso/* ]] || { [[ -n "$live" && "${src%%\[*}" == "$live" ]]; }; then
+        die "$TARGET is the live USB, not the new system. Mount the new system (for example at /mnt) and run: yutu-install --apply-only /mnt"
+    fi
+    opts="$(findmnt -no OPTIONS -M "$TARGET" 2>/dev/null || true)"
+    if [[ ",$opts," == *,ro,* ]]; then
+        die "$TARGET is mounted read-only, so nothing can be installed there. Remount it: mount -o remount,rw $TARGET"
+    fi
+    if (( APPLY_ONLY )) && [[ ! -d "$TARGET/var/log/archinstall" ]] && ! grep -qs '^ID=yutu$' "$TARGET/etc/os-release"; then
+        warn "$TARGET was not set up by archinstall, and it is not Yutu yet. Is it the right disk?"
+        ask_yes_no "Turn the system on $TARGET into Yutu?" n || die "stopped; nothing was changed on $TARGET."
+    fi
+}
+(( DRY_RUN )) || check_target_system
+log "Yutu installer - step 2 of 2, target: $TARGET"
+
+# ------------------------------------------------------------ step 2a: multilib
+enable_multilib() {
+    local conf="$TARGET/etc/pacman.conf"
+    if grep -q '^\[multilib\]' "$conf" 2>/dev/null; then
+        log "multilib already on."
+        return
+    fi
+    log "turning on the [multilib] repository (needed for the game store app and 32-bit drivers)"
+    (( DRY_RUN )) && return
+    sed -i -e '/^#\[multilib\]$/,/^#Include/ s/^#//' "$conf"
+    if ! grep -q '^\[multilib\]' "$conf"; then
+        printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >>"$conf"
+    fi
+}
+enable_multilib
+
+# ------------------------------------------------------------ step 2b: packages
+mapfile -t PKGS < <(grep -v '^[[:space:]]*#' "$PKG_LIST" | tr -s '[:space:]' '\n' | sed '/^$/d' | sort -u)
+
+if ask_yes_no "Install the game store app? (package 'steam', a closed-source client from the official multilib repo)" y; then
+    PKGS+=(steam)
+fi
+
+# NVIDIA: look for a display-class PCI device (class 0x03xxxx) from vendor 0x10de.
+# Sets NVIDIA_NEW / NVIDIA_OLD to how many cards the current driver packages can / cannot run.
+# Since driver 590 (Arch news, 20 Dec 2025) the official packages support only Turing (GTX 16xx,
+# RTX 20xx) and newer. Their PCI device numbers start at 0x1e00; Pascal (GTX 10xx), Volta and older
+# are below it. Those cards keep the free driver (nouveau, with NVK for Vulkan).
+NVIDIA_NEW=0
+NVIDIA_OLD=0
+has_nvidia() {
+    local dev vendor class device
+    NVIDIA_NEW=0 NVIDIA_OLD=0
+    for dev in "${YUTU_SYSFS:-/sys}"/bus/pci/devices/*; do
+        [[ -r "$dev/vendor" && -r "$dev/class" ]] || continue
+        vendor="$(<"$dev/vendor")"; class="$(<"$dev/class")"
+        [[ "$vendor" == 0x10de && "$class" == 0x03* ]] || continue
+        device=""
+        [[ -r "$dev/device" ]] && device="$(<"$dev/device")"
+        if [[ "$device" =~ ^0x[0-9a-fA-F]{4}$ ]] && (( device < 0x1e00 )); then
+            NVIDIA_OLD=$((NVIDIA_OLD + 1))
+        else
+            NVIDIA_NEW=$((NVIDIA_NEW + 1))   # unknown number: assume a current card
+        fi
+    done
+    (( NVIDIA_NEW + NVIDIA_OLD > 0 ))
+}
+
+target_kernels() {
+    local f
+    for f in "$TARGET"/usr/lib/modules/*/pkgbase; do
+        [[ -r "$f" ]] && cat "$f"
+    done | sort -u
+}
+
+NVIDIA_CHOSEN=0
+if has_nvidia; then
+    mapfile -t KERNELS < <(target_kernels)
+    log "found a graphics card that needs its maker's driver. Kernels on the new system: ${KERNELS[*]:-unknown}"
+    log "details: $SHARE/graphics-driver.md"
+    default_choice=1
+    if [[ "${KERNELS[*]:-}" != "linux" ]]; then default_choice=2; fi
+    if (( NVIDIA_NEW == 0 )); then
+        # Every card is too old for the current driver: installing it would leave the card without
+        # any driver at the next start (and the 'kms' hook would be taken out for nothing).
+        default_choice=3
+        log "this graphics card is older than GTX 16xx / RTX 20xx: the current maker's driver does not support it."
+        log "it keeps the free driver (nouveau, with NVK for Vulkan games). Choose 3 unless you know better."
+        PKGS+=(vulkan-nouveau lib32-vulkan-nouveau)
+    fi
+    cat <<EOF
+  Driver for that graphics card (from the official package repos):
+    1) nvidia-open       - for the standard 'linux' kernel
+    2) nvidia-open-dkms  - for any other kernel (builds the module for each kernel)
+    3) skip              - no driver for that card now
+EOF
+    read -r -p "Choose 1, 2 or 3 [$default_choice]: " choice || choice=""
+    choice="${choice:-$default_choice}"
+    if (( NVIDIA_NEW == 0 )) && [[ "$choice" == 1 || "$choice" == 2 ]]; then
+        warn "the maker's driver will not start on this card. Installing it anyway, as asked."
+    fi
+    case "$choice" in
+        1) PKGS+=(nvidia-open nvidia-utils lib32-nvidia-utils); NVIDIA_CHOSEN=1 ;;
+        2) PKGS+=(nvidia-open-dkms nvidia-utils lib32-nvidia-utils); NVIDIA_CHOSEN=1
+           for k in "${KERNELS[@]}"; do PKGS+=("${k}-headers"); done ;;
+        *) log "skipping the graphics card driver." ;;
+    esac
+fi
+
+# ------------------------------------------------------------ graphics cards
+# Counts the display GPUs on this machine (the live medium runs on the same
+# hardware). Sources: /sys/class/drm/card*/device/vendor, plus a PCI scan for
+# cards that have no driver yet (for example NVIDIA before nvidia-open).
+#   0x10de = NVIDIA, 0x1002 = AMD. The Ryzen iGPU is an AMD GPU whose PCI slot
+#   also holds AMD chipset functions (vendor 0x1022: USB, audio, security
+#   processor); a plug-in Radeon card has only its own HDMI audio there.
+#   0x8086 = Intel: on these machines always the built-in GPU (laptops).
+# Results: DGPUS = dGPUs in Hyprland order ("pci-address kind", render GPU
+# first), IGPUS = built-in GPU addresses (Ryzen or Intel), IGPU_KIND = amd|intel.
+# HYBRID=1 on a laptop with a built-in GPU plus one NVIDIA/AMD card (the
+# built-in GPU drives the laptop screen and renders the desktop; games go to
+# the card with prime-run / DRI_PRIME).
+SYSFS="${YUTU_SYSFS:-/sys}"     # YUTU_SYSFS only for testing with a fake tree
+DGPUS=()
+IGPUS=()
+IGPU_KIND=""
+HYBRID=0
+
+is_laptop() {   # DMI chassis type 8-10, 14, 31, 32 = portable/laptop/notebook; or a battery
+    local t b
+    [[ -r "$SYSFS/class/dmi/id/chassis_type" ]] && t="$(<"$SYSFS/class/dmi/id/chassis_type")"
+    case "${t:-}" in 8|9|10|14|31|32) return 0 ;; esac
+    for b in "$SYSFS"/class/power_supply/BAT*; do [[ -e "$b" ]] && return 0; done
+    return 1
+}
+
+pci_is_igpu() {
+    local dev="$1" sib
+    for sib in "${dev%.*}".*; do
+        [[ "$sib" == "$dev" || ! -r "$sib/vendor" ]] && continue
+        [[ "$(<"$sib/vendor")" == 0x1022 ]] && return 0
+    done
+    return 1
+}
+
+detect_gpus() {
+    local card dev addr vendor kind st conn bootvga seen=" "
+    local -a devs=() sortable=()
+    for card in "$SYSFS"/class/drm/card*; do
+        [[ "${card##*/}" =~ ^card[0-9]+$ && -e "$card/device" ]] || continue
+        devs+=("$(readlink -f "$card/device")")
+    done
+    for dev in "$SYSFS"/bus/pci/devices/*; do
+        [[ -r "$dev/class" && "$(<"$dev/class")" == 0x03* ]] || continue
+        devs+=("$(readlink -f "$dev")")
+    done
+    for dev in "${devs[@]}"; do
+        addr="${dev##*/}"
+        [[ "$seen" == *" $addr "* || ! -r "$dev/vendor" ]] && continue
+        seen+="$addr "
+        vendor="$(<"$dev/vendor")"
+        case "$vendor" in
+            0x10de) kind=nvidia ;;
+            0x1002) if pci_is_igpu "$dev"; then IGPUS+=("$addr"); IGPU_KIND=amd; continue; fi
+                    kind=amd ;;
+            0x8086) IGPUS+=("$addr"); IGPU_KIND=intel; continue ;;
+            *)      continue ;;
+        esac
+        # Render GPU first: the card with a monitor plugged in, then the card
+        # the firmware used at boot (boot_vga), then the lowest PCI address.
+        conn=0
+        for st in "$dev"/drm/card*/card*-*/status; do
+            [[ -r "$st" && "$(<"$st")" == connected ]] && conn=1
+        done
+        bootvga=0
+        [[ -r "$dev/boot_vga" && "$(<"$dev/boot_vga")" == 1 ]] && bootvga=1
+        sortable+=("$((1 - conn))$((1 - bootvga)) $addr $kind")
+    done
+    (( ${#sortable[@]} )) || return 0
+    mapfile -t DGPUS < <(printf '%s\n' "${sortable[@]}" | LC_ALL=C sort | cut -d' ' -f2-)
+}
+
+detect_gpus
+log "graphics: ${#DGPUS[@]} graphics card(s), ${#IGPUS[@]} built-in GPU(s)"
+if (( ${#DGPUS[@]} == 1 && ${#IGPUS[@]} )) && is_laptop; then
+    # Laptop with two graphics chips (see $SHARE/hybrid-laptop.md).
+    HYBRID=1
+    log "laptop with two graphics chips: the built-in GPU runs the desktop and the"
+    log "screen; the graphics card wakes up only for games (game launch option: prime-run %command%)."
+    PKGS+=(vulkan-mesa-layers lib32-vulkan-mesa-layers)
+    [[ "$IGPU_KIND" == intel ]] && PKGS+=(vulkan-intel lib32-vulkan-intel intel-media-driver)
+    [[ "${DGPUS[0]##* }" == nvidia ]] && PKGS+=(nvidia-prime)
+elif (( ${#DGPUS[@]} >= 2 )); then
+    # Per-game GPU choice (see $SHARE/dual-gpu.md): DRI_PRIME and
+    # MESA_VK_DEVICE_SELECT need the Mesa device-select layer; prime-run comes
+    # from nvidia-prime.
+    PKGS+=(vulkan-mesa-layers lib32-vulkan-mesa-layers)
+    [[ " ${DGPUS[*]} " == *" nvidia "* ]] && PKGS+=(nvidia-prime)
+elif (( ${#DGPUS[@]} == 1 && ${#IGPUS[@]} )) && [[ "$IGPU_KIND" == amd ]]; then
+    log "tip: the processor's built-in GPU is also on. If no monitor uses the board's HDMI or USB-C, set"
+    log "     BIOS Primary Video Device = PCIE Video and Integrated Graphics = Disabled."
+fi
+
+# Snapshot safety net (Arch Wiki: Snapper, "Wrapping pacman transactions in
+# snapshots" and "Booting into read-only snapshots"): snap-pac takes a
+# before/after snapshot around every package change; with GRUB, grub-btrfs puts
+# those snapshots in the boot menu. Only when snapper already has a root config.
+SNAP_PAC=0; SNAP_BOOT=0
+if [[ -f "$TARGET/etc/snapper/configs/root" ]]; then
+    SNAP_PAC=1; PKGS+=(snap-pac)
+    if [[ -f "$TARGET/etc/default/grub" ]]; then
+        SNAP_BOOT=1; PKGS+=(grub-btrfs inotify-tools)
+    else
+        log "the boot menu is not GRUB: snapshots are taken, but starting one from the boot menu needs GRUB."
+    fi
+fi
+
+# Room and network, checked before the downloads start; and if pacman still stops, what to do next.
+# pacman checks space itself before it changes anything, so a full disk never leaves a half-done install.
+MIN_FREE_GB="${YUTU_MIN_FREE_GB:-5}"
+free_gb() {   # free space on the new system, whole GiB; empty when it cannot be read
+    local kb
+    kb="$(df -Pk -- "$TARGET" 2>/dev/null | awk 'NR == 2 { print $4 }')" || kb=""
+    # "if", not "&&": a failing status here would end the whole installer (set -e) with no message.
+    if [[ "$kb" =~ ^[0-9]+$ ]]; then echo $(( kb / 1048576 )); fi
+}
+check_room() {
+    local gb
+    gb="$(free_gb)"
+    [[ -n "$gb" ]] || return 0
+    if (( gb < MIN_FREE_GB )); then
+        die "only $gb GB is free on the new system; Yutu's programs need about $MIN_FREE_GB GB. Make the system partition bigger (run archinstall again), or free space there, then run: yutu-install --apply-only $TARGET"
+    fi
+}
+# Can the package servers be reached? Tries the first three in the new system's list; true if one answers.
+servers_answer() {
+    local url tried=0
+    command -v curl >/dev/null || return 0
+    # shellcheck disable=SC2016  # $repo and $arch are the mirror list's own words, replaced by sed
+    while read -r url; do
+        tried=$((tried + 1))
+        curl -fsI --max-time 8 -o /dev/null "${url}/core.db" && return 0
+        (( tried < 3 )) || break
+    done < <(sed -n 's/^[[:space:]]*Server[[:space:]]*=[[:space:]]*//p' "$TARGET/etc/pacman.d/mirrorlist" 2>/dev/null \
+             | sed 's/\$repo/core/; s/\$arch/x86_64/; s:/*$::')
+    (( tried == 0 ))       # no list to try: let pacman say what it finds
+}
+check_network() {
+    servers_answer && return 0
+    die "the package servers cannot be reached, so Yutu's programs cannot be downloaded. Connect to the internet (Wi-Fi: nmtui), then run: yutu-install --apply-only $TARGET"
+}
+explain_package_failure() {
+    local gb
+    gb="$(free_gb)"
+    warn "the programs could not be installed (pacman said why above). Nothing after this step was changed."
+    [[ -z "$gb" ]] || warn "free space on the new system: $gb GB (about $MIN_FREE_GB GB is needed)."
+    servers_answer || warn "the package servers do not answer: check the internet connection (Wi-Fi: nmtui)."
+    die "when that is fixed, run again: yutu-install --apply-only $TARGET"
+}
+if (( ! DRY_RUN )); then
+    check_room
+    check_network
+fi
+log "installing ${#PKGS[@]} packages into the new system"
+in_target pacman -Syu --needed --noconfirm "${PKGS[@]}" || explain_package_failure
+(( SNAP_PAC )) && log "Pu-erh: a snapshot is taken before and after every package change (snap-pac)."
+
+# ------------------------------------------------------------ step 2c: Yutu files
+# The manifest lists every file os/build.sh added to the live image from
+# branding/, desktop/ and tea/. Only paths under /etc and /usr are copied.
+copy_yutu_files() {
+    local p n=0
+    if [[ ! -r "$MANIFEST" ]]; then
+        warn "no $MANIFEST - skipping Yutu branding/desktop/tea files."
+        return
+    fi
+    while IFS= read -r p; do
+        [[ -z "$p" || "$p" == \#* ]] && continue
+        case "$p" in
+            *..*) warn "skipping unsafe path: $p"; continue ;;
+            /etc/*|/usr/*) ;;
+            *) warn "skipping path outside /etc and /usr: $p"; continue ;;
+        esac
+        [[ -e "$p" || -L "$p" ]] || continue
+        run cp -a --parents -- "$p" "$TARGET/"
+        n=$((n + 1))
+    done <"$MANIFEST"
+    log "copied $n Yutu files."
+    run cp -a -- "$SHARE" "$TARGET/usr/local/share/"
+    run rm -f -- "$TARGET/etc/os-release"
+    run install -m 0644 -- "$SHARE/os-release" "$TARGET/etc/os-release"
+    # /etc/os-release belongs to Arch's "filesystem" package; put the Yutu one
+    # back each time that package is upgraded.
+    if (( ! DRY_RUN )); then
+        mkdir -p -- "$TARGET/etc/pacman.d/hooks"
+        cat >"$TARGET/etc/pacman.d/hooks/yutu-os-release.hook" <<'HOOK'
+# Yutu: keep the Yutu /etc/os-release after "filesystem" package upgrades.
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+
+[Action]
+Description = Setting the Yutu os-release...
+When = PostTransaction
+Depends = coreutils
+Exec = /bin/sh -c 'if [ -f /usr/local/share/yutu/os-release ]; then rm -f /etc/os-release && cp /usr/local/share/yutu/os-release /etc/os-release; fi'
+HOOK
+        # Stop any kernel update (also plain "pacman -Syu") while the boot partition is not mounted.
+        if [[ -r "$SHARE/pacman-hooks/90-yutu-boot-guard.hook" && -x "$TARGET/usr/local/bin/yutu-boot-guard" ]]; then
+            install -m 0644 -- "$SHARE/pacman-hooks/90-yutu-boot-guard.hook" "$TARGET/etc/pacman.d/hooks/"
+        fi
+    fi
+    # New fonts (brush fonts in /usr/share/fonts/yutu) need a fresh font cache.
+    in_target fc-cache -s || warn "fc-cache failed; fonts will still load, a bit slower"
+    # Yutu's GSettings defaults (90_yutu-theming.gschema.override: app theme, icons, cursor, fonts) arrive
+    # after the packages, so glib2's own pacman hook compiled the schemas before the override existed.
+    in_target glib-compile-schemas /usr/share/glib-2.0/schemas || warn "glib-compile-schemas failed; GTK apps keep the stock look"
+}
+copy_yutu_files
+
+# Give users that archinstall already created the Full Moon dotfiles
+# (never overwrites a file that is already there).
+seed_homes() {
+    local name uid gid home rest
+    [[ -d "$TARGET/etc/skel" ]] || return 0
+    while IFS=: read -r name _ uid gid _ home rest; do
+        (( uid >= 1000 && uid < 60000 )) || continue
+        [[ -n "$home" && "$home" != / && "$home" != *..* && -d "$TARGET$home" ]] || continue
+        log "adding Full Moon dotfiles to $name ($home)"
+        run cp -dR --preserve=mode,timestamps,links --update=none -- "$TARGET/etc/skel/." "$TARGET$home/"
+        run chown -R -- "$uid:$gid" "$TARGET$home"
+    done <"$TARGET/etc/passwd"
+}
+seed_homes
+
+# The login screen's "greeter" user: the greetd package makes it with no home, i.e. "/", so its user
+# services look for /.config, /.cache and fail at every start. Give it the folder it already owns,
+# /var/lib/yutu-greeter (see /etc/sysusers.d/00-yutu-greeter.conf for new systems).
+# Undo: usermod -d / greeter
+fix_greeter_home() {
+    local home
+    home="$(awk -F: '$1 == "greeter" { print $6 }' "$TARGET/etc/passwd" 2>/dev/null)"
+    [[ "$home" == "/" || "$home" == "" ]] || return 0
+    grep -q '^greeter:' "$TARGET/etc/passwd" 2>/dev/null || return 0
+    log "login screen user: home folder / -> /var/lib/yutu-greeter"
+    (( DRY_RUN )) && return 0
+    install -d -m 0750 "$TARGET/var/lib/yutu-greeter"
+    in_target chown greeter:greeter /var/lib/yutu-greeter || warn "could not hand /var/lib/yutu-greeter to greeter"
+    in_target usermod -d /var/lib/yutu-greeter greeter || warn "could not move the greeter user's home"
+}
+fix_greeter_home
+
+# The game helper service (gamemode) changes the processor's power setting and raises a game's priority only
+# for members of its "gamemode" group (Arch Wiki: GameMode). The package makes the group; nobody is in it.
+# Users made later: sudo usermod -aG gamemode NAME (then log out and in).
+add_game_groups() {
+    local name uid rest
+    grep -q '^gamemode:' "$TARGET/etc/group" 2>/dev/null || return 0
+    while IFS=: read -r name _ uid _ _ _ rest; do
+        (( uid >= 1000 && uid < 60000 )) || continue
+        [[ "$rest" == */nologin || "$rest" == */false ]] && continue
+        log "game helper: $name may now speed up games (group gamemode)"
+        in_target usermod -aG gamemode "$name" || warn "could not add $name to the gamemode group"
+    done <"$TARGET/etc/passwd"
+}
+add_game_groups
+
+# ------------------------------------------------------------ board profile
+# A profile lives in $SHARE/boards/<id>/ with a "match" file (one board name
+# per line, matched case-insensitively against /sys/class/dmi/id/board_name
+# followed by product_name)
+# and a profile.sh that defines board_apply. YUTU_BOARD_NAME overrides the
+# DMI name (for testing).
+apply_board_profile() {
+    local board_name="${YUTU_BOARD_NAME:-}" dir match
+    if [[ -z "$board_name" && -r "$SYSFS/class/dmi/id/board_name" ]]; then
+        board_name="$(<"$SYSFS/class/dmi/id/board_name")"
+    fi
+    # Laptop makers put a bare number in board_name, so the model name
+    # (product_name, e.g. "OMEN by HP Laptop 16-...") is matched too.
+    if [[ -z "${YUTU_BOARD_NAME:-}" && -r "$SYSFS/class/dmi/id/product_name" ]]; then
+        board_name+=" $(<"$SYSFS/class/dmi/id/product_name")"
+    fi
+    board_name="$(printf '%s' "$board_name" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')"
+    if [[ -z "$board_name" ]]; then
+        log "board name unknown; no board profile."
+        return 0
+    fi
+    for dir in "$SHARE"/boards/*/; do
+        dir="${dir%/}"
+        [[ -r "$dir/match" && -r "$dir/profile.sh" ]] || continue
+        while IFS= read -r match || [[ -n "$match" ]]; do
+            [[ -z "$match" || "$match" == \#* ]] && continue
+            if [[ "${board_name,,}" == *"${match,,}"* ]]; then
+                log "board: $board_name - applying its Yutu board profile"
+                # shellcheck source=/dev/null
+                source "$dir/profile.sh"
+                board_apply "$dir"
+                return 0
+            fi
+        done <"$dir/match"
+    done
+    log "board: $board_name (no Yutu board profile, nothing extra to do)"
+}
+apply_board_profile
+
+# ------------------------------------------------------------ two graphics cards
+# Hyprland renders on the first device in AQ_DRM_DEVICES. cardN numbers can
+# change between boots and by-path names contain ':', so a udev rule makes
+# stable names /dev/dri/yutu-gpu0, yutu-gpu1, ... (and yutu-igpu).
+setup_multi_gpu() {
+    local rules="$TARGET/etc/udev/rules.d/61-yutu-gpus.rules"
+    local i=0 entry addr kind drm_list="" udev_lines="" name uid gid home rest
+    (( ${#DGPUS[@]} >= 2 || HYBRID )) || return 0
+    if (( HYBRID )); then
+        # Laptop: the built-in GPU drives the internal screen, so it renders the
+        # desktop; the card is listed second for monitors wired to it (often HDMI).
+        addr="${IGPUS[0]}"
+        log "laptop: the desktop renders on the built-in GPU ($addr); the card sleeps until a game uses it."
+        udev_lines+="# built-in GPU, laptop screen, renders the desktop"$'\n'
+        udev_lines+="KERNEL==\"card*\", SUBSYSTEM==\"drm\", ENV{DEVTYPE}==\"drm_minor\", KERNELS==\"$addr\", SUBSYSTEMS==\"pci\", SYMLINK+=\"dri/yutu-igpu\""$'\n'
+        addr="${DGPUS[0]%% *}"; kind="${DGPUS[0]##* }"
+        udev_lines+="# graphics card (games; outputs wired to it, often HDMI)"$'\n'
+        udev_lines+="KERNEL==\"card*\", SUBSYSTEM==\"drm\", ENV{DEVTYPE}==\"drm_minor\", KERNELS==\"$addr\", SUBSYSTEMS==\"pci\", SYMLINK+=\"dri/yutu-gpu0\""$'\n'
+        drm_list="/dev/dri/yutu-igpu:/dev/dri/yutu-gpu0"
+    else
+    log "two or more graphics cards: the desktop will render on ${DGPUS[0]%% *} (the first one listed)."
+    for entry in "${DGPUS[@]}"; do
+        addr="${entry%% *}"; kind="${entry##* }"
+        if (( i == 0 )); then udev_lines+="# graphics card $i, renders the desktop"$'\n'
+        else udev_lines+="# graphics card $i"$'\n'; fi
+        udev_lines+="KERNEL==\"card*\", SUBSYSTEM==\"drm\", ENV{DEVTYPE}==\"drm_minor\", KERNELS==\"$addr\", SUBSYSTEMS==\"pci\", SYMLINK+=\"dri/yutu-gpu$i\""$'\n'
+        drm_list+="${drm_list:+:}/dev/dri/yutu-gpu$i"
+        i=$((i + 1))
+    done
+    # Monitors on the board's HDMI/USB-C (iGPU) only work if it is listed too.
+    for addr in "${IGPUS[@]}"; do
+        udev_lines+="# built-in GPU (board HDMI / USB-C display out)"$'\n'
+        udev_lines+="KERNEL==\"card*\", SUBSYSTEM==\"drm\", ENV{DEVTYPE}==\"drm_minor\", KERNELS==\"$addr\", SUBSYSTEMS==\"pci\", SYMLINK+=\"dri/yutu-igpu\""$'\n'
+        drm_list+=":/dev/dri/yutu-igpu"
+        break
+    done
+    fi
+    log "AQ_DRM_DEVICES=$drm_list"
+    if (( DRY_RUN )); then
+        log "would write ${rules#"$TARGET"} and ~/.config/hypr/yutu-gpus.conf (+ yutu-gpus.lua) for each user"
+        return 0
+    fi
+    mkdir -p -- "${rules%/*}"
+    {
+        printf '# Yutu: stable names for the graphics cards (written by yutu-install).\n'
+        printf '# Remove this file (and ~/.config/hypr/yutu-gpus.*) to undo. If you move a card\n'
+        printf '# to another slot, its PCI address changes: run lspci -d ::03xx and fix KERNELS.\n'
+        printf '%s' "$udev_lines"
+    } >"$rules"
+
+    write_gpu_snippets() {   # write_gpu_snippets DIR
+        local d="$1"
+        mkdir -p -- "$d"
+        cat >"$d/yutu-gpus.conf" <<EOF
+# Yutu: graphics card order for the desktop (written by yutu-install).
+# The first card renders the desktop; plug your monitors into it.
+# Old config format (hyprland.conf): add "source = ~/.config/hypr/yutu-gpus.conf".
+# Help: /usr/local/share/yutu/dual-gpu.md
+env = AQ_DRM_DEVICES,$drm_list
+EOF
+        cat >"$d/yutu-gpus.lua" <<EOF
+-- Yutu: graphics card order for the desktop (written by yutu-install).
+-- The first card renders the desktop; plug your monitors into it.
+-- Load it from hyprland.lua with:
+--   pcall(dofile, os.getenv("HOME") .. "/.config/hypr/yutu-gpus.lua")
+-- Cards that are missing (moved, removed, iGPU turned off) are left out,
+-- and nothing is set if the first card is missing, so the desktop still starts.
+-- Help: /usr/local/share/yutu/dual-gpu.md
+local wanted = "$drm_list"
+local found = {}
+for path in string.gmatch(wanted, "[^:]+") do
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        found[#found + 1] = path
+    elseif #found == 0 then
+        return
+    end
+end
+hl.env("AQ_DRM_DEVICES", table.concat(found, ":"))
+EOF
+        chmod 0644 "$d/yutu-gpus.conf" "$d/yutu-gpus.lua"
+    }
+    write_gpu_snippets "$TARGET/etc/skel/.config/hypr"
+    while IFS=: read -r name _ uid gid _ home rest; do
+        (( uid >= 1000 && uid < 60000 )) || continue
+        [[ -n "$home" && "$home" != / && "$home" != *..* && -d "$TARGET$home" ]] || continue
+        log "graphics card order for $name: $home/.config/hypr/yutu-gpus.lua"
+        write_gpu_snippets "$TARGET$home/.config/hypr"
+        chown -R -- "$uid:$gid" "$TARGET$home/.config"
+    done <"$TARGET/etc/passwd"
+    if (( HYBRID )); then log "games on the card: $SHARE/hybrid-laptop.md"
+    else log "per-game GPU choice: $SHARE/dual-gpu.md"; fi
+}
+setup_multi_gpu
+
+# ------------------------------------------------------------ step 2d: services
+enable_unit() {
+    if [[ -e "$TARGET/usr/lib/systemd/system/$1" || -e "$TARGET/etc/systemd/system/$1" ]] || (( DRY_RUN )); then
+        in_target systemctl enable "$1" || warn "could not enable $1"
+    fi
+}
+enable_unit NetworkManager.service
+enable_unit power-profiles-daemon.service
+enable_unit bluetooth.service     # Keemun; from bluez (skipped if not installed)
+enable_unit earlyoom.service      # freeze protection (Yutu settings in earlyoom.service.d/yutu.conf)
+enable_unit fstrim.timer          # weekly SSD trim (util-linux ships the timer switched off; man fstrim)
+enable_unit paccache.timer        # weekly: keep the 3 newest copies of each package in pacman's cache (pacman-contrib; Arch Wiki "pacman", Cleaning the package cache)
+# kernel-modules-hook keeps the running kernel's modules after a kernel update until the next restart, so a game
+# pad, USB stick or Wi-Fi card plugged in after an update still gets its driver; this service removes the kept
+# copies at the next start-up (package's own instructions: it must be enabled).
+enable_unit linux-modules-cleanup.service
+# Monthly disk check when the system disk is btrfs (btrfs-progs' own timer): reads everything back and compares
+# it with its checksums, so a failing drive or bad memory shows up in the journal while the
+# Pu-erh snapshots and backups are still good, instead of when a file will not open. Gentle speed limit:
+# /etc/systemd/system/btrfs-scrub@.service.d/yutu-gentle.conf.
+enable_scrub() {
+    local fs
+    fs="$(findmnt -no FSTYPE -M "$TARGET" 2>/dev/null || true)"
+    [[ "$fs" == btrfs ]] || return 0
+    if [[ -e "$TARGET/usr/lib/systemd/system/btrfs-scrub@.timer" ]] || (( DRY_RUN )); then
+        log "monthly disk check (btrfs scrub) on: results in journalctl -u btrfs-scrub@-.service"
+        in_target systemctl enable btrfs-scrub@-.timer || warn "could not enable the monthly disk check"
+    fi
+}
+enable_scrub
+# Laptop with an NVIDIA card: Dynamic Boost (moves power between CPU and GPU
+# while gaming); nvidia-utils ships the unit, skipped when it is missing.
+if (( HYBRID && NVIDIA_CHOSEN )); then enable_unit nvidia-powerd.service; fi
+# NVIDIA and sleep: NVIDIA's own driver keeps the game's video memory across
+# suspend (PreserveVideoMemoryAllocations, on by default on Arch), and its
+# README says that needs three helpers that nvidia-utils ships switched off.
+# Without them the screen can come back black or garbled after the lid closes.
+# Switched on only when that driver was chosen here for an NVIDIA card found
+# on this machine; never on other hardware or with the free nouveau driver.
+# Each helper also gets a drop-in that skips it (a skip never stops sleep)
+# unless NVIDIA's driver is loaded at that moment, and while the off switch
+# /etc/yutu/gpu-sleep-helpers-off exists. Off at install: YUTU_GPU_SLEEP_HELPERS=off.
+NVIDIA_SLEEP_UNITS="nvidia-suspend.service nvidia-hibernate.service nvidia-resume.service"
+setup_nvidia_sleep() {
+    local unit dir
+    (( NVIDIA_CHOSEN )) || return 0
+    if [[ "${YUTU_GPU_SLEEP_HELPERS:-on}" == off ]]; then
+        log "graphics card sleep helpers left off (YUTU_GPU_SLEEP_HELPERS=off)."
+        return 0
+    fi
+    for unit in $NVIDIA_SLEEP_UNITS; do
+        if [[ ! -e "$TARGET/usr/lib/systemd/system/$unit" ]] && (( ! DRY_RUN )); then
+            warn "$unit is missing (is nvidia-utils installed?); the graphics card sleep helpers stay off."
+            return 0
+        fi
+    done
+    for unit in $NVIDIA_SLEEP_UNITS; do
+        dir="$TARGET/etc/systemd/system/$unit.d"
+        if (( ! DRY_RUN )); then
+            mkdir -p -- "$dir"
+            cat >"$dir/yutu.conf" <<'DROPIN'
+# Yutu: run only while the card maker's driver is loaded (not with nouveau or
+# after the card is gone), and not while /etc/yutu/gpu-sleep-helpers-off exists.
+# Switch off: sudo touch /etc/yutu/gpu-sleep-helpers-off   On again: sudo rm it.
+[Unit]
+ConditionPathExists=/proc/driver/nvidia/suspend
+ConditionPathExists=!/etc/yutu/gpu-sleep-helpers-off
+DROPIN
+        fi
+        enable_unit "$unit"
+    done
+    log "graphics card sleep helpers on (off switch: sudo touch /etc/yutu/gpu-sleep-helpers-off)."
+}
+setup_nvidia_sleep
+if [[ -f "$MANIFEST" ]] && grep -qx '/etc/greetd/config.toml' "$MANIFEST"; then
+    if [[ -L "$TARGET/etc/systemd/system/display-manager.service" ]]; then
+        warn "another display manager is already enabled; leaving it. Full Moon's login screen (greetd.service) stays off."
+    else
+        enable_unit greetd.service
+    fi
+fi
+# Pu-erh snapshots: only if snapper already has a root config (archinstall
+# makes one when "snapper" is picked for btrfs snapshots).
+if [[ -f "$TARGET/etc/snapper/configs/root" ]]; then
+    enable_unit snapper-timeline.timer
+    enable_unit snapper-cleanup.timer
+else
+    log "no snapper root config on the new system; Pu-erh snapshots are off (see 'snapper create-config')."
+fi
+if [[ -L "$TARGET/etc/systemd/system/multi-user.target.wants/systemd-networkd.service" ]]; then
+    warn "systemd-networkd is also enabled; it can fight the network service (Lapsang Souchong). Consider: systemctl disable systemd-networkd"
+fi
+# One Wi-Fi helper only. NetworkManager uses wpa_supplicant unless the install
+# already picked a backend (the installer's "iwd backend" choice writes its own
+# wifi.backend line; keep that one). Two helpers on one card = Wi-Fi that drops
+# or never connects.
+setup_wifi_backend() {
+    local d="$TARGET/etc/NetworkManager/conf.d"
+    if grep -Eqs '^[[:space:]]*wifi\.backend[[:space:]]*=' "$TARGET/etc/NetworkManager/NetworkManager.conf" "$d"/*.conf; then
+        log "keeping the Wi-Fi backend chosen during install."
+        return
+    fi
+    log "Wi-Fi: the network service (Lapsang Souchong) with one Wi-Fi helper (wpa_supplicant)."
+    (( DRY_RUN )) && return
+    mkdir -p -- "$d"
+    printf '%s\n' '# Yutu: NetworkManager drives Wi-Fi through wpa_supplicant (one helper only).' \
+        '[device]' 'wifi.backend=wpa_supplicant' >"$d/10-yutu-wifi-backend.conf"
+    chmod 0644 "$d/10-yutu-wifi-backend.conf"
+    # A second Wi-Fi helper left switched on would fight for the card: turn it
+    # off here so the owner never has to (the package stays installed).
+    if [[ -L "$TARGET/etc/systemd/system/multi-user.target.wants/iwd.service" ]]; then
+        log "turning off the second Wi-Fi helper (iwd) so it cannot fight the network service."
+        in_target systemctl disable iwd.service || warn "could not turn off iwd; Wi-Fi may drop until it is disabled"
+    fi
+}
+setup_wifi_backend
+
+# ------------------------------------------------------------ step 2e: Da Hong Pao boot splash
+setup_plymouth() {
+    local theme=yutu conf="$TARGET/etc/mkinitcpio.conf"
+    if [[ ! -f "$TARGET/usr/share/plymouth/themes/yutu/yutu.plymouth" ]]; then
+        warn "Yutu boot splash theme not found; using the stock 'bgrt' theme."
+        theme=bgrt
+    fi
+    log "boot splash theme: $theme"
+    if (( ! DRY_RUN )); then
+        mkdir -p "$TARGET/etc/plymouth"
+        printf '[Daemon]\nTheme=%s\nShowDelay=0\n' "$theme" >"$TARGET/etc/plymouth/plymouthd.conf"
+        if [[ -f "$conf" ]] && ! grep -Eq '^HOOKS=\(.*\bplymouth\b' "$conf"; then
+            if grep -Eq '^HOOKS=\(.*\bsystemd\b' "$conf"; then
+                sed -E -i 's/^(HOOKS=\(([^)]*[ (])?systemd)([ )])/\1 plymouth\3/' "$conf"
+            elif grep -Eq '^HOOKS=\(.*\budev\b' "$conf"; then
+                sed -E -i 's/^(HOOKS=\(([^)]*[ (])?udev)([ )])/\1 plymouth\3/' "$conf"
+            else
+                warn "could not find 'systemd' or 'udev' in HOOKS; add 'plymouth' to $conf by hand."
+            fi
+        fi
+        if [[ -d "$TARGET/etc/mkinitcpio.conf.d" ]] && grep -Eqs '^HOOKS=' "$TARGET"/etc/mkinitcpio.conf.d/*.conf; then
+            warn "HOOKS is also set in /etc/mkinitcpio.conf.d/; check that it includes 'plymouth'."
+        fi
+        # NVIDIA (Arch wiki, NVIDIA#Installation): drop the 'kms' hook so nouveau
+        # is not loaded from the initramfs before nvidia. Backup kept for undo.
+        if (( NVIDIA_CHOSEN )) && [[ -f "$conf" ]] && grep -Eq '^HOOKS=\(.*\bkms\b' "$conf"; then
+            cp -n "$conf" "$conf.yutu-old"
+            sed -E -i '/^HOOKS=/ s/ kms([ )])/\1/' "$conf"
+            log "removed the 'kms' hook for the graphics card driver (backup: /etc/mkinitcpio.conf.yutu-old)"
+        fi
+    elif (( NVIDIA_CHOSEN )); then
+        log "would remove the 'kms' hook from /etc/mkinitcpio.conf for the graphics card driver"
+    fi
+    in_target mkinitcpio -P
+
+    # Kernel command line: add "quiet splash".
+    local entry found=0
+    while IFS= read -r -d '' entry; do
+        found=1
+        if ! grep -Eq '^options.*\bsplash\b' "$entry"; then
+            log "adding 'quiet splash' to ${entry#"$TARGET"}"
+            (( DRY_RUN )) || sed -E -i '/^options[[:space:]]/ { /\bquiet\b/! s/$/ quiet/; s/$/ splash/ }' "$entry"
+        fi
+    done < <(find "$TARGET/boot" "$TARGET/efi" -path '*/loader/entries/*.conf' -type f -print0 2>/dev/null)
+
+    if [[ -f "$TARGET/etc/default/grub" ]]; then
+        found=1
+        if (( ! DRY_RUN )); then
+            local g="$TARGET/etc/default/grub"
+            if ! grep -Eq '^GRUB_CMDLINE_LINUX_DEFAULT=.*\bsplash\b' "$g"; then
+                sed -E -i '/^GRUB_CMDLINE_LINUX_DEFAULT=/ { /\bquiet\b/! s/"$/ quiet"/; s/"$/ splash"/ }' "$g"
+            fi
+            if [[ -f "$TARGET/usr/share/grub/themes/yutu/theme.txt" ]]; then
+                if grep -q '^#\?GRUB_THEME=' "$g"; then
+                    sed -i 's|^#\?GRUB_THEME=.*|GRUB_THEME="/usr/share/grub/themes/yutu/theme.txt"|' "$g"
+                else
+                    printf 'GRUB_THEME="/usr/share/grub/themes/yutu/theme.txt"\n' >>"$g"
+                fi
+            fi
+        fi
+        if [[ -d "$TARGET/boot/grub" ]]; then
+            in_target grub-mkconfig -o /boot/grub/grub.cfg
+        fi
+    fi
+    (( found )) || warn "bootloader not recognised; add 'quiet splash' to the kernel command line by hand."
+}
+# ------------------------------------------------------------ step 2f: boot into a snapshot
+# Snapshots are read-only. A started snapshot gets a temporary writable layer
+# in memory (systemd.volatile=overlay, see systemd's kernel-command-line(7)):
+# it works like a live stick, nothing written there survives a restart.
+# Yutu's start-up image uses mkinitcpio's systemd hook, which does not carry
+# systemd-volatile-root.service; the small yutu-volatile hook adds it. Images
+# built with the older udev hook use grub-btrfs's own overlay hook instead.
+# Undo: remove the hook from /etc/mkinitcpio.conf.d/60-yutu-snapshot-boot.conf,
+# the marked block from /etc/default/grub-btrfs/config, then mkinitcpio -P.
+setup_snapshot_boot() {
+    (( SNAP_BOOT )) || return 0
+    local hookdir="$TARGET/etc/initcpio/install" conf="$TARGET/etc/mkinitcpio.conf"
+    local gbconf="$TARGET/etc/default/grub-btrfs/config" hook params
+    if [[ -f "$conf" ]] && grep -Eq '^HOOKS=\(.*\bsystemd\b' "$conf"; then
+        hook=yutu-volatile; params="systemd.volatile=overlay"
+    else
+        hook=grub-btrfs-overlayfs; params=""
+    fi
+    # A started snapshot's root is an overlay, which refuses any remount, so systemd-remount-fs always
+    # failed there ("overlay: No changes allowed in reconfigure"); and ldconfig.service ran at every
+    # snapshot start (15.8 s of 43 s in the install test VM, 26 Dec) because its done-mark is written to
+    # the memory layer and lost, while pacman already refreshed the library cache in the snapshot.
+    # Both are skipped on snapshot entries only; normal starts are unchanged.
+    params="${params:+$params }systemd.mask=systemd-remount-fs.service systemd.mask=ldconfig.service"
+    log "boot into a snapshot: adding the $hook start-up hook and grub-btrfs's watcher"
+    if (( ! DRY_RUN )); then
+        if [[ "$hook" == yutu-volatile ]]; then
+            mkdir -p "$hookdir"
+            cat >"$hookdir/yutu-volatile" <<'HOOK'
+#!/bin/bash
+# Yutu: lets a read-only snapshot started from the boot menu run with a
+# temporary writable layer (kernel option systemd.volatile=overlay).
+build() {
+    # The memory layer is an overlay mount made in the start-up image. autodetect keeps only modules
+    # the running system has loaded, and an installed system seldom has overlay loaded, so add it
+    # here (grub-btrfs's own overlay hook does the same: add_module overlay).
+    add_module overlay
+    add_systemd_unit systemd-volatile-root.service
+}
+help() {
+    cat <<HELPEOF
+Adds systemd-volatile-root.service to a systemd start-up image so
+systemd.volatile=overlay works.
+HELPEOF
+}
+HOOK
+        fi
+        mkdir -p "$TARGET/etc/mkinitcpio.conf.d"
+        # A drop-in that appends the hook to whatever HOOKS the main file sets.
+        printf '# Yutu: boot into a snapshot (see yutu-install step 2f).\nHOOKS+=(%s)\n' "$hook" \
+            >"$TARGET/etc/mkinitcpio.conf.d/60-yutu-snapshot-boot.conf"
+        set_snapshot_params "$gbconf" "$params"
+    fi
+    in_target mkinitcpio -P || warn "mkinitcpio failed; snapshots will be in the boot menu but may not start."
+    enable_unit grub-btrfsd.service
+    drop_root_subvolid "$TARGET/etc/fstab"
+}
+
+# grub-btrfs's snapshot-entry options live in one marked block of its config. Written once; on a later
+# run (an older Yutu install) the block's line is brought up to date instead of added twice.
+set_snapshot_params() {
+    local gbconf="$1" params="$2"
+    [[ -n "$params" && -f "$gbconf" ]] || return 0
+    if grep -q '^# yutu-snapshot-boot' "$gbconf"; then
+        awk -v p="$params" 'm && /^GRUB_BTRFS_SNAPSHOT_KERNEL_PARAMETERS=/ { print "GRUB_BTRFS_SNAPSHOT_KERNEL_PARAMETERS=\"" p "\""; m = 0; next }
+                            { m = /^# yutu-snapshot-boot/ } { print }' "$gbconf" >"$gbconf.yutu-tmp" &&
+            cat "$gbconf.yutu-tmp" >"$gbconf" && rm -f "$gbconf.yutu-tmp"
+    else
+        printf '\n# yutu-snapshot-boot (remove these two lines to undo)\nGRUB_BTRFS_SNAPSHOT_KERNEL_PARAMETERS="%s"\n' "$params" >>"$gbconf"
+    fi
+}
+
+# The "/" line in fstab does not choose the root subvolume (the boot menu's rootflags=subvol= does;
+# grub-btrfs discussion 122), but a fixed subvolid=N there names the main subvolume by number, which
+# no snapshot has; systemd's later remount of "/" then disagrees with what is mounted. Keep subvol=,
+# drop subvolid= on the "/" line only (grub-btrfs(8): subvolume choice belongs to the boot entry).
+# Undo: put "subvolid=<n>" back (btrfs subvolume show / prints the number).
+drop_root_subvolid() {
+    local fstab="$1"
+    [[ -f "$fstab" ]] || return 0
+    if awk '$1 !~ /^#/ && $2 == "/" && $3 == "btrfs" && $4 ~ /(^|,)subvolid=[0-9]+(,|$)/ { f = 1 } END { exit !f }' "$fstab"; then
+        log "fstab: dropping subvolid= from the / line so snapshots start cleanly (subvol= stays)"
+        (( DRY_RUN )) && return 0
+        local tmp="$fstab.yutu-tmp"
+        awk 'BEGIN { OFS = "\t" }
+             $1 !~ /^#/ && $2 == "/" && $3 == "btrfs" {
+                 n = split($4, o, ","); out = ""
+                 for (i = 1; i <= n; i++) if (o[i] !~ /^subvolid=[0-9]+$/) out = out (out == "" ? "" : ",") o[i]
+                 $4 = out
+             }
+             { print }' "$fstab" >"$tmp" && cat "$tmp" >"$fstab" && rm -f "$tmp"
+    fi
+}
+setup_snapshot_boot
+setup_plymouth
+
+log "done. Type 'reboot' and remove the install medium. Welcome to Yutu."

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Save a report
+GenericName=Computer report
+Comment=Save a plain text report about this computer on the USB stick, to look at later on another computer
+Exec=yutu-report
+TryExec=yutu-report
+Icon=document-save
+Terminal=false
+Categories=System;Utility;
+Keywords=report;problem;help;log;diagnose;usb;support;
+StartupNotify=false

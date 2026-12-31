@@ -1,0 +1,25 @@
+# Yutu OS - input methods. English (US keyboard) is the normal state; SUPER + Space switches to
+# Pinyin and back (window manager bind in ~/.config/hypr/yutu-input.lua). fcitx5 rewrites this file when
+# you change input methods in its settings window, so your changes are kept.
+[Groups/0]
+# Group Name
+Name=Default
+# Layout
+Default Layout=us
+# Default Input Method
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+# Name
+Name=keyboard-us
+# Layout
+Layout=
+
+[Groups/0/Items/1]
+# Name
+Name=pinyin
+# Layout
+Layout=
+
+[GroupOrder]
+0=Default

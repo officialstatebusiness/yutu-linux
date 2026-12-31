@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# yutu-shot - take a screenshot.
+#
+#   yutu-shot screen     the screen the pointer is on          (Print)
+#   yutu-shot area       drag to choose part of the screen     (SUPER + SHIFT + S, SHIFT + Print)
+#   yutu-shot window     the window in focus                   (ALT + Print)
+#
+# Options: --delay N (wait N seconds first), --no-copy, --no-notify, --stdout (print the path only).
+# The picture is saved as a PNG in Pictures/Screenshots and copied to the clipboard; a notification
+# shows it, and clicking the notification opens it. Esc while choosing an area cancels.
+#
+# Tools: grim (capture), slurp (area), wl-copy (clipboard), notify-send (notification), hyprctl + jq
+# (screen/window position). The selection colours follow the look: they are read from the GTK 4
+# colours Moon Mirror writes to ~/.config/gtk-4.0/gtk.css (accent_color, window_bg_color).
+#
+# Cost: nothing runs until a key is pressed. One shot = one grim run (~50-150 ms on 4K) and one
+# PNG write. wl-copy stays as one small process that serves the clipboard until something else is
+# copied (that is how Wayland clipboards work; it exits then). notify-send waits only while the
+# notification is on screen (the notification's own timeout), then exits. No loops, no daemons.
+set -u
+
+PROG=yutu-shot
+
+usage() {
+    sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# Started from a key, nobody sees stderr: once the options are read, a failure is also shown as a notification,
+# so the key never seems to do nothing.
+tell_errors=0
+die() {
+    printf '%s: %s\n' "$PROG" "$*" >&2
+    if [[ "$tell_errors" -eq 1 ]] && command -v notify-send >/dev/null 2>&1; then
+        notify-send --app-name=Screenshot --urgency=normal "No screenshot taken" "$*" >/dev/null 2>&1 </dev/null
+    fi
+    exit 1
+}
+
+mode=""
+delay=0
+copy=1
+notify=1
+to_stdout=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        screen|area|window) [[ -z "$mode" ]] || die "choose one of screen, area, window"; mode="$1" ;;
+        --delay) shift; [[ "${1:-}" =~ ^[0-9]{1,2}$ ]] || die "--delay needs a number of seconds (0-99)"; delay="$1" ;;
+        --no-copy) copy=0 ;;
+        --no-notify) notify=0 ;;
+        --stdout) to_stdout=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+[[ -n "$mode" ]] || { usage >&2; exit 2; }
+tell_errors=$notify
+
+command -v grim >/dev/null 2>&1 || die "grim is not installed"
+
+# ---------------------------------------------------------------- look colours
+# Reads "@define-color NAME #RRGGBB;" from Moon Mirror's GTK 4 file. Falls back to the shipped
+# default look (Yuehua: light blue 3A8AC7, moon white F3F8FD) when the file or
+# the name is missing.
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+gtk_colour() {
+    local name="$1" fallback="$2" value=""
+    if [[ -r "$config_home/gtk-4.0/gtk.css" ]]; then
+        value=$(sed -n "s/^[[:space:]]*@define-color[[:space:]]\{1,\}${name}[[:space:]]\{1,\}#\([0-9A-Fa-f]\{6\}\)[[:space:]]*;.*/\1/p" \
+            "$config_home/gtk-4.0/gtk.css" | tail -n 1)
+    fi
+    printf '%s' "${value:-$fallback}"
+}
+
+# ---------------------------------------------------------------- where it goes
+pictures=""
+if command -v xdg-user-dir >/dev/null 2>&1; then
+    pictures=$(xdg-user-dir PICTURES 2>/dev/null)
+fi
+# xdg-user-dir answers $HOME when PICTURES is not set up; never drop screenshots in the home folder.
+if [[ -z "$pictures" || "$pictures" == "$HOME" || "$pictures" == "$HOME/" ]]; then
+    pictures="$HOME/Pictures"
+fi
+dir="$pictures/Screenshots"
+mkdir -p -- "$dir" || die "cannot create $dir"
+
+stamp=$(date '+%Y-%m-%d %H-%M-%S')
+file="$dir/Screenshot $stamp.png"
+n=2
+while [[ -e "$file" ]]; do
+    file="$dir/Screenshot $stamp ($n).png"
+    n=$((n + 1))
+done
+
+# ---------------------------------------------------------------- what to capture
+grim_args=()
+case "$mode" in
+    area)
+        command -v slurp >/dev/null 2>&1 || die "slurp is not installed"
+        accent=$(gtk_colour accent_color 3A8AC7)
+        canvas=$(gtk_colour window_bg_color F3F8FD)
+        # Dim the screen with the look's canvas at 40 %, outline the choice in the accent (2 px),
+        # tint the chosen part with the accent at 12 %. slurp colours are #RRGGBBAA.
+        geom=$(slurp -d -w 2 -b "#${canvas}66" -c "#${accent}ff" -s "#${accent}1f" 2>/dev/null) \
+            || exit 1   # Esc: cancelled, nothing to say
+        [[ -n "$geom" ]] || exit 1
+        grim_args=(-g "$geom")
+        ;;
+    window)
+        command -v hyprctl >/dev/null 2>&1 || die "hyprctl is not available (is the desktop running?)"
+        command -v jq >/dev/null 2>&1 || die "jq is not installed"
+        geom=$(hyprctl -j activewindow 2>/dev/null \
+            | jq -r 'if (.at and .size and .size[0] > 0) then "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])" else empty end' 2>/dev/null)
+        [[ -n "$geom" ]] || die "no window is in focus"
+        grim_args=(-g "$geom")
+        ;;
+    screen)
+        # The screen in focus only; with no Hyprland answer grim takes every screen.
+        if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+            out=$(hyprctl -j monitors 2>/dev/null | jq -r '[.[] | select(.focused == true) | .name][0] // empty' 2>/dev/null)
+            [[ -n "$out" ]] && grim_args=(-o "$out")
+        fi
+        ;;
+esac
+
+[[ "$delay" -gt 0 ]] && sleep "$delay"
+
+# grim writes to a temporary file first so a half-written picture never shows up in the folder.
+tmp="$dir/.yutu-shot-$$.png"
+trap 'rm -f -- "$tmp"' EXIT
+# grim's own reason is kept: "could not be captured" alone does not say whether the desktop refused or the disk is full.
+if ! why=$(grim ${grim_args[@]+"${grim_args[@]}"} -t png "$tmp" 2>&1 >/dev/null); then
+    why=$(printf '%s\n' "$why" | sed -n '1p')
+    die "the screen could not be captured${why:+ ($why)}"
+fi
+[[ -s "$tmp" ]] || die "the screen could not be captured (the picture came out empty)"
+mv -f -- "$tmp" "$file" || die "cannot save $file"
+trap - EXIT
+
+# The picture is saved either way; a copy that did not happen is said, never claimed.
+copied=0
+if [[ "$copy" -eq 1 ]]; then
+    if ! command -v wl-copy >/dev/null 2>&1; then
+        echo "yutu-shot: saved $file, but not copied (wl-copy is not installed)" >&2
+    elif wl-copy --type image/png <"$file" 2>/dev/null; then
+        copied=1
+    else
+        echo "yutu-shot: saved $file, but it could not be copied to the clipboard" >&2
+    fi
+fi
+
+if [[ "$notify" -eq 1 ]] && command -v notify-send >/dev/null 2>&1; then
+    body="Saved to Pictures, Screenshots"
+    [[ "$copied" -eq 1 ]] && body="Copied, and saved to Pictures, Screenshots"
+    [[ "$copy" -eq 1 && "$copied" -eq 0 ]] && body="Saved to Pictures, Screenshots (not copied)"
+    # Clicking the notification ("default" action) opens the picture. Runs in the background and
+    # ends when the notification closes; the shortcut returns at once.
+    (
+        action=$(notify-send --app-name=Screenshot --icon="$file" \
+            --hint="string:image-path:file://$file" \
+            --action=default=Open --wait "Screenshot taken" "$body" 2>/dev/null)
+        if [[ "$action" == "default" ]] && command -v xdg-open >/dev/null 2>&1; then
+            xdg-open "$file" >/dev/null 2>&1
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+fi
+
+if [[ "$to_stdout" -eq 1 ]]; then
+    printf '%s\n' "$file"
+fi
+exit 0

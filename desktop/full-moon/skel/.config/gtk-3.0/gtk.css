@@ -1,0 +1,6 @@
+/* Yutu OS - GTK 3 accent: soft light blue #DCEBFA (selection, focus). */
+@define-color theme_selected_bg_color #DCEBFA;
+@define-color theme_selected_fg_color #16283C;
+@define-color accent_bg_color #DCEBFA;
+@define-color accent_fg_color #16283C;
+@define-color accent_color #3A8AC7;

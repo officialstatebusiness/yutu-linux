@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Hidden: a camera driver test tool.
+Type=Application
+Name=Qt V4L2 test Utility
+Exec=qv4l2
+NoDisplay=true

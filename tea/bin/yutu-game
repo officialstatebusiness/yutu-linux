@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# yutu-game - start a game the Yutu way.
+#
+#   Game store app: a game's properties > Launch options:      yutu-game %command%
+#   Any program:                                               yutu-game some-game --its-options
+#   See what it would run, without starting anything:          yutu-game --dry-run some-game
+#
+# While it runs: Moon Mirror's game mode (heavy effects off, Gibbous power on mains), the gamemode
+# daemon if installed, and on a laptop with two graphics chips the big card (prime-run / DRI_PRIME).
+# Everything goes back when the game exits. Settings: Moon Mirror > Performance.
+#
+#   Other game stores (the launcher set up with yutu-stores): the launcher runs in its own
+#   sandbox and cannot start yutu-game. Games made for another system still switch game mode on
+#   by themselves (their window name ends in .exe); in the launcher turn on its game mode setting
+#   for the game. For a native game from the launcher press SUPER + G. Guide: /usr/local/share/yutu/games.md
+set -u
+if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+fi
+if [[ "$1" == "--dry-run" ]]; then
+    shift
+    [[ $# -gt 0 ]] || { echo "usage: yutu-game --dry-run COMMAND..." >&2; exit 2; }
+    if command -v moonmirror >/dev/null 2>&1; then exec moonmirror game plan -- "$@"; fi
+    echo "would run: $*"; exit 0
+fi
+# The game comes first: a word that starts with "-" here would be read as an option of this script's exec.
+if [[ "$1" == -* ]]; then
+    echo "yutu-game: $1 is not an option of yutu-game; the game comes first (see: yutu-game --help)" >&2
+    exit 2
+fi
+# A file that is there but cannot run would otherwise be reported as not found, or fail only after game mode is on.
+# ("command -v" can answer with such a file when nothing else on PATH has that name.)
+found="$1"
+if [[ "$1" != */* ]]; then found="$(command -v "$1" 2>/dev/null || true)"; fi
+if [[ "$found" == */* && -d "$found" ]]; then
+    echo "yutu-game: cannot start \"$1\": it is a folder, not a game." >&2
+    exit 126
+fi
+if [[ "$found" == */* && -e "$found" && ! -x "$found" ]]; then
+    echo "yutu-game: cannot start the game \"$1\": the file is not marked as runnable." >&2
+    echo "  To allow it to run:  chmod +x \"$found\"" >&2
+    exit 126
+fi
+if ! command -v "$1" >/dev/null 2>&1; then
+    echo "yutu-game: cannot find the game \"$1\" (not a program on this computer)." >&2
+    echo "  In the game store app, a game's launch options should read: yutu-game %command%" >&2
+    exit 127
+fi
+if command -v moonmirror >/dev/null 2>&1; then
+    # exec gives no second chance, so first see that it starts at all: a broken one must not stop the game.
+    if moonmirror --version >/dev/null 2>&1; then
+        exec moonmirror game run -- "$@"
+    fi
+    echo "yutu-game: Moon Mirror does not start (to see why: moonmirror --version); starting the game without its game mode." >&2
+fi
+# Moon Mirror missing or broken: still run the game, with gamemode if present.
+if command -v gamemoderun >/dev/null 2>&1; then
+    exec gamemoderun "$@"
+fi
+exec "$@"

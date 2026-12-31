@@ -1,0 +1,95 @@
+{
+  "name": "Neon Karst",
+  "colors": {
+    "background": "#07040F",
+    "surface": "#2A0E4A",
+    "text": "#F7F2FF",
+    "muted": "#A89BC4",
+    "accent": "#00E5FF",
+    "accent2": "#B6FF3B",
+    "accent3": "#FF4FD8",
+    "urgent": "#FF3B3B"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "neon-grid",
+    "fps": 30,
+    "speed": 1.2,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "neon",
+    "height": 38,
+    "opacity": 0.75,
+    "left": [
+      "yutu",
+      "workspaces",
+      "window"
+    ],
+    "center": [
+      "clock",
+      "moonphase"
+    ],
+    "right": [
+      "media",
+      "cpu",
+      "memory",
+      "gpu",
+      "gamemode",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "dots",
+    "glow": 0.7,
+    "motion": "flash"
+  },
+  "windows": {
+    "gaps_in": 8,
+    "gaps_out": 18,
+    "border_size": 3,
+    "rounding": 18,
+    "rounding_power": 3.0,
+    "border_colors": [
+      "#00E5FF",
+      "#FF4FD8",
+      "#B6FF3B",
+      "#00E5FF"
+    ],
+    "border_spin": true,
+    "inactive_border": "#2A0E4A88",
+    "inactive_opacity": 0.88,
+    "dim_inactive": 0.15,
+    "blur": true,
+    "blur_size": 8,
+    "blur_passes": 3,
+    "blur_vibrancy": 0.4,
+    "shadow_range": 24,
+    "shadow_color": "#FF4FD855",
+    "shadow": true
+  },
+  "animations": {
+    "style": "bouncy",
+    "speed": 1.2,
+    "open_style": "zoom"
+  },
+  "widgets": {
+    "show": [
+      "clock",
+      "moon",
+      "system"
+    ],
+    "corner": "top-right",
+    "scale": 1.2
+  },
+  "screen_fx": {
+    "enabled": true,
+    "edge_glow": 0.4,
+    "edge_glow_style": "still",
+    "edge_glow_width": 12,
+    "scanlines": 0.12,
+    "scanline_gap": 3
+  },
+  "version": 2
+}

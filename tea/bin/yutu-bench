@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""yutu-bench: measure a speed change honestly before keeping it.
+
+  yutu-bench summary LOG.csv...            Average fps, 1% and 0.1% lows of frame-time logs
+                                           (the overlay's CSV logs: Shift+F2 starts and stops one).
+  yutu-bench compare --a A1 A2 A3 --b B1 B2 B3
+                                           Same game scene, 3+ runs per side: says whether B differs from
+                                           A by more than the run-to-run spread ("within noise" otherwise).
+  yutu-bench run NAME [--seconds S] -- GAME...
+                                           Start a game with the frame-time overlay logging S seconds (default
+                                           60, after a 5 s wait) into the folder NAME; compare takes folders too.
+  yutu-bench mark NAME                     Save memory and power counters now (before a run) ...
+  yutu-bench diff NAME1 NAME2              ... and show what changed between two marks: compaction stalls
+                                           (huge pages), swap traffic, memory pressure, average watts.
+
+The 1% low is 1000 / the 99th percentile frame time (the slowest 1% of frames); 0.1% the same at 99.9.
+A stutter is a frame that took more than twice the run's median frame time (a visible hitch even when the
+average is high); shown as stutters per minute, where fewer is better.
+Method (wiki.cachyos.org/configuration/sched-ext): same scene, 3+ runs, compare average and lows.
+Nothing here changes the system. Exit codes: 0 ok, 1 error, 2 bad usage.
+"""
+
+import argparse
+import io
+import json
+import math
+import os
+import re
+import sys
+import time
+
+PROG = "yutu-bench"
+VMSTAT_KEYS = ("compact_stall", "compact_fail", "compact_success", "thp_fault_alloc", "thp_fault_fallback",
+               "pswpin", "pswpout", "pgmajfault")
+MIN_RUNS = 3
+
+
+# ---------------------------------------------------------------- frame-time logs
+
+def read_frametimes(path):
+    """Frame times in ms from an overlay CSV log: the header row that names 'frametime', then numbers."""
+    times = []
+    col = None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            cells = [c.strip() for c in line.strip().split(",")]
+            if col is None:
+                low = [c.lower() for c in cells]
+                if "frametime" in low:
+                    col = low.index("frametime")
+                continue
+            if len(cells) <= col:
+                continue
+            try:
+                v = float(cells[col])
+            except ValueError:
+                continue
+            if v > 0 and math.isfinite(v):
+                times.append(v)
+    if col is None:
+        raise ValueError("%s: no 'frametime' column (not a frame-time log?)" % path)
+    if not times:
+        raise ValueError("%s: no frames in the log" % path)
+    return times
+
+
+def percentile(sorted_vals, q):
+    """Nearest-rank percentile, q in 0..100."""
+    if not sorted_vals:
+        raise ValueError("empty")
+    k = max(1, math.ceil(q / 100.0 * len(sorted_vals)))
+    return sorted_vals[min(k, len(sorted_vals)) - 1]
+
+
+STUTTER_FACTOR = 2.0
+
+
+def stutters(times, factor=STUTTER_FACTOR):
+    """Frames longer than factor x the median frame time, in the order they came."""
+    if not times:
+        return 0
+    med = percentile(sorted(times), 50)
+    return sum(1 for t in times if t > factor * med)
+
+
+def stats(times):
+    s = sorted(times)
+    total = sum(s)
+    n_stut = stutters(times)
+    return {"frames": len(s),
+            "seconds": round(total / 1000.0, 2),
+            "avg_fps": round(1000.0 * len(s) / total, 1),
+            "low1_fps": round(1000.0 / percentile(s, 99), 1),
+            "low01_fps": round(1000.0 / percentile(s, 99.9), 1),
+            "worst_ms": round(s[-1], 2),
+            "stutters": n_stut,
+            "stutters_per_min": round(n_stut / (total / 60000.0), 1) if total else 0.0}
+
+
+def cmd_summary(paths, out):
+    rows = []
+    for p in paths:
+        st = stats(read_frametimes(p))
+        rows.append((p, st))
+        out.write("%s: %d frames, %.1f s, average %.1f fps, 1%% low %.1f, 0.1%% low %.1f, worst frame %.1f ms, "
+                  "%d stutters (%.1f a minute)\n"
+                  % (os.path.basename(p), st["frames"], st["seconds"], st["avg_fps"], st["low1_fps"],
+                     st["low01_fps"], st["worst_ms"], st["stutters"], st["stutters_per_min"]))
+    return rows
+
+
+def verdict(a_vals, b_vals, higher_is_better=True):
+    """'better', 'worse' or 'within noise': B is called different only when every B run is past every A run."""
+    if min(b_vals) > max(a_vals):
+        return "better" if higher_is_better else "worse"
+    if max(b_vals) < min(a_vals):
+        return "worse" if higher_is_better else "better"
+    return "within noise"
+
+
+def expand(paths):
+    """Folders become their frame-time logs (the overlay also writes *_summary.csv files: those are left out).
+    A folder without any log is an error: an empty answer would look like a finished run."""
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            logs = sorted(os.path.join(p, f) for f in os.listdir(p)
+                          if f.endswith(".csv") and not f.endswith("_summary.csv"))
+            if not logs:
+                raise ValueError("%s: no frame-time logs (.csv) in this folder; did the run log anything?" % p)
+            out += logs
+        else:
+            out.append(p)
+    return out
+
+
+def run_env(folder, seconds, environ):
+    """Environment for a logged run. Overlay settings (its README): output_folder, autostart_log (delay in s),
+    log_duration (s). Existing overlay settings are kept and ours come last."""
+    env = dict(environ)
+    ours = "output_folder=%s,autostart_log=5,log_duration=%d" % (folder, seconds)
+    env["MANGOHUD"] = "1"
+    env["MANGOHUD_CONFIG"] = (env["MANGOHUD_CONFIG"] + "," + ours) if env.get("MANGOHUD_CONFIG") else ours
+    return env
+
+
+def cmd_compare(a_paths, b_paths, out):
+    a_paths, b_paths = expand(a_paths), expand(b_paths)
+    a = [stats(read_frametimes(p)) for p in a_paths]
+    b = [stats(read_frametimes(p)) for p in b_paths]
+    if len(a) < MIN_RUNS or len(b) < MIN_RUNS:
+        out.write("note: fewer than %d runs on a side; the answer below is weak.\n" % MIN_RUNS)
+    result = {}
+    for key, label, higher in (("avg_fps", "average fps", True), ("low1_fps", "1% low", True),
+                               ("low01_fps", "0.1% low", True), ("stutters_per_min", "stutters/min", False)):
+        av, bv = [r[key] for r in a], [r[key] for r in b]
+        am, bm = sum(av) / len(av), sum(bv) / len(bv)
+        v = verdict(av, bv, higher)
+        result[key] = {"a_mean": round(am, 1), "b_mean": round(bm, 1), "verdict": v}
+        out.write("%-12s A %.1f (%.1f-%.1f)   B %.1f (%.1f-%.1f)   %+.1f%%   %s\n"
+                  % (label, am, min(av), max(av), bm, min(bv), max(bv),
+                     (bm - am) / am * 100 if am else 0.0, v))
+    return result
+
+
+# ---------------------------------------------------------------- marks (counters)
+
+def _read(root, path):
+    try:
+        with open(root + path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def energy_counters(root):
+    """Energy counters in microjoules: processor packages (powercap) and the battery (energy_now in uWh)."""
+    out = {}
+    base = "/sys/class/powercap"
+    try:
+        names = sorted(os.listdir(root + base))
+    except OSError:
+        names = []
+    for n in names:
+        if not re.fullmatch(r"[a-z_-]+:\d+", n):     # packages only, not sub-zones like intel-rapl:0:0
+            continue
+        v = (_read(root, "%s/%s/energy_uj" % (base, n)) or "").strip()
+        if v.isdigit():
+            out["cpu:" + n] = int(v)
+    base = "/sys/class/power_supply"
+    try:
+        names = sorted(os.listdir(root + base))
+    except OSError:
+        names = []
+    for n in names:
+        if (_read(root, "%s/%s/type" % (base, n)) or "").strip() != "Battery":
+            continue
+        if (_read(root, "%s/%s/scope" % (base, n)) or "").strip() == "Device":
+            continue                                # a game pad's or mouse's battery, not the computer's
+        v = (_read(root, "%s/%s/energy_now" % (base, n)) or "").strip()
+        if v.isdigit():
+            out["battery:" + n] = int(v) * 3600       # uWh -> uJ
+    return out
+
+
+def take_mark(root=""):
+    vm = {}
+    for line in (_read(root, "/proc/vmstat") or "").splitlines():
+        k, _, v = line.partition(" ")
+        if k in VMSTAT_KEYS and v.strip().isdigit():
+            vm[k] = int(v)
+    psi = {}
+    for line in (_read(root, "/proc/pressure/memory") or "").splitlines():
+        m = re.match(r"(some|full)\s.*total=(\d+)", line)
+        if m:
+            psi[m.group(1)] = int(m.group(2))
+    thp = (_read(root, "/sys/kernel/mm/transparent_hugepage/enabled") or "").strip()
+    sel = re.search(r"\[(\w+)\]", thp)
+    return {"time": time.time(), "vmstat": vm, "psi_memory_us": psi, "energy_uj": energy_counters(root),
+            "thp": sel.group(1) if sel else thp}
+
+
+def mark_dir(environ):
+    base = environ.get("XDG_STATE_HOME") or os.path.join(environ.get("HOME", "/tmp"), ".local", "state")
+    return os.path.join(base, "yutu", "bench")
+
+
+def diff_marks(a, b):
+    dt = b["time"] - a["time"]
+    d = {"seconds": round(dt, 1), "thp": [a.get("thp"), b.get("thp")]}
+    for k in VMSTAT_KEYS:
+        if k in a["vmstat"] and k in b["vmstat"]:
+            d[k] = b["vmstat"][k] - a["vmstat"][k]
+    for k in ("some", "full"):
+        if k in a["psi_memory_us"] and k in b["psi_memory_us"]:
+            d["memory_pressure_%s_ms" % k] = round((b["psi_memory_us"][k] - a["psi_memory_us"][k]) / 1000.0, 1)
+    watts = {}
+    if dt > 0:
+        for k, v in b["energy_uj"].items():
+            if k in a["energy_uj"]:
+                delta = v - a["energy_uj"][k]
+                if k.startswith("battery:"):
+                    delta = -delta                         # the battery's energy goes down while it is used
+                if delta >= 0:                              # a counter that wrapped is left out
+                    watts[k] = round(delta / 1e6 / dt, 2)
+    d["average_watts"] = watts
+    return d
+
+
+def _call(argv, env):
+    import subprocess
+    try:
+        return subprocess.call(argv, env=env)
+    except OSError as e:
+        sys.stderr.write("%s: %s\n" % (PROG, e))
+        return 127
+
+
+def read_mark(name, environ):
+    """A saved mark by name (or a path ending in .json), with a clear message when it is missing or damaged."""
+    path = name if name.endswith(".json") else os.path.join(mark_dir(environ), name + ".json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            mark = json.load(f)
+    except FileNotFoundError:
+        raise ValueError("no mark named %s (save one first with: yutu-bench mark %s)" % (name, name))
+    except ValueError:
+        raise ValueError("the mark %s is damaged (%s); save it again with: yutu-bench mark %s" % (name, path, name))
+    if not isinstance(mark, dict) or not all(k in mark for k in ("time", "vmstat", "psi_memory_us", "energy_uj")):
+        raise ValueError("%s is not a yutu-bench mark" % path)
+    return mark
+
+
+def main(argv=None, out=sys.stdout, environ=None, root="", runner=_call, err=None):
+    err = sys.stderr if err is None else err
+    environ = os.environ if environ is None else environ
+    ap = argparse.ArgumentParser(prog=PROG, description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="action")
+    s = sub.add_parser("summary", help="average fps, 1%% and 0.1%% lows of frame-time logs")
+    s.add_argument("logs", nargs="+", help="frame-time CSV logs or folders of them")
+    c = sub.add_parser("compare", help="does B differ from A by more than the run-to-run spread?")
+    c.add_argument("--a", nargs="+", required=True, help="3+ runs before the change (logs or folders)")
+    c.add_argument("--b", nargs="+", required=True, help="3+ runs after the change (logs or folders)")
+    r = sub.add_parser("run", help="start a game (after --) with the frame-time overlay logging into NAME")
+    r.add_argument("name", help="folder for the logs")
+    r.add_argument("--seconds", type=int, default=60, help="how long to log (default 60, after a 5 s wait)")
+    m = sub.add_parser("mark", help="save memory and power counters now, under NAME")
+    m.add_argument("name")
+    d = sub.add_parser("diff", help="what changed between two marks")
+    d.add_argument("first")
+    d.add_argument("second")
+    for p in (s, c, m, d):
+        p.add_argument("--json", action="store_true", help="print JSON")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    game = []
+    if argv[:1] == ["run"] and "--" in argv:           # the game's own words come after "--", untouched
+        cut = argv.index("--")
+        argv, game = argv[:cut], argv[cut + 1:]
+    args = ap.parse_args(argv)
+    if not args.action:
+        out.write(__doc__)
+        return 2
+    try:
+        if args.action == "run":
+            if not game or not re.fullmatch(r"[\w.-]+", args.name) or not 10 <= args.seconds <= 3600:
+                err.write("usage: yutu-bench run NAME [--seconds 10..3600] -- GAME...\n")
+                return 2
+            folder = os.path.join(mark_dir(environ), "runs", args.name)
+            os.makedirs(folder, exist_ok=True)
+            out.write("logging %d s into %s (starts 5 s after the game)\n" % (args.seconds, folder))
+            out.flush()
+            return runner(game, run_env(folder, args.seconds, environ))
+        if args.action == "summary":
+            rows = cmd_summary(expand(args.logs), out if not args.json else io.StringIO())
+            if args.json:
+                out.write(json.dumps(dict(rows), indent=2) + "\n")
+        elif args.action == "compare":
+            res = cmd_compare(args.a, args.b, out if not args.json else io.StringIO())
+            if args.json:
+                out.write(json.dumps(res, indent=2) + "\n")
+        elif args.action == "mark":
+            if not re.fullmatch(r"[\w.-]+", args.name):
+                err.write("%s: a mark name is letters, digits, dot, dash or underscore\n" % PROG)
+                return 2
+            folder = mark_dir(environ)
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, args.name + ".json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(take_mark(root), f, indent=2)
+            out.write("saved %s\n" % path)
+        elif args.action == "diff":
+            res = diff_marks(read_mark(args.first, environ), read_mark(args.second, environ))
+            if args.json:
+                out.write(json.dumps(res, indent=2) + "\n")
+            else:
+                for k, v in res.items():
+                    out.write("%-28s %s\n" % (k, v))
+    except FileNotFoundError as e:
+        err.write("%s: %s: no such file or folder\n" % (PROG, e.filename))
+        return 1
+    except PermissionError as e:
+        err.write("%s: %s: permission denied\n" % (PROG, e.filename))
+        return 1
+    except OSError as e:
+        if e.filename and e.strerror:
+            err.write("%s: %s: %s\n" % (PROG, e.filename, e.strerror.lower()))
+        else:
+            err.write("%s: %s\n" % (PROG, e))
+        return 1
+    except ValueError as e:
+        err.write("%s: %s\n" % (PROG, e))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

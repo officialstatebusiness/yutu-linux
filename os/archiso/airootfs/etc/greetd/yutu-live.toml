@@ -1,0 +1,17 @@
+# Yutu live ISO only - greetd config (Full Moon).
+# Boots straight into the Full Moon desktop as the "yutu" live user
+# (initial_session runs once per boot). After logout, the Yutu login screen
+# shows; "yutu" has no password, so it offers a Log in button. If the graphical
+# screen cannot start, the text login (tuigreet) shows instead: user yutu, Enter.
+# The installed system uses /etc/greetd/config.toml instead (no auto-login).
+
+[terminal]
+vt = 1
+
+[initial_session]
+command = "start-hyprland"
+user = "yutu"
+
+[default_session]
+command = "/usr/local/bin/yutu-greeter-session --greeting 'Yutu live. User: yutu, no password'"
+user = "greeter"

@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""yutu-input-theme - draw the Chinese input (fcitx5) candidate window in the colours of the current look.
+
+    yutu-input-theme            write the theme (only files that changed)
+    yutu-input-theme --reload   same, then ask a running fcitx5 to reload it (used after a look change)
+    yutu-input-theme --print    show the colours it would use, write nothing
+
+Reads what Moon Mirror already writes for other apps (nothing is hard-coded except the Full Moon
+fallback for a fresh account):
+    ~/.config/gtk-4.0/gtk.css        @define-color window_bg_color / window_fg_color / accent_color
+                                     (CSS variables --window-bg-color etc. are read too, if present)
+    ~/.config/gtk-4.0/settings.ini   gtk-font-name (the look's interface font family)
+    ~/.config/hypr/yutu-look.lua     rounding = N (the look's corner radius); else hyprland.lua
+Writes:
+    ~/.local/share/fcitx5/themes/yutu/  theme.conf + small PNGs (panel, highlight, arrows, radio dot)
+    ~/.config/fcitx5/conf/classicui.conf  only the font lines, and only while the file still has the
+                                     "fonts follow the look" line from Yutu (fcitx5 drops it as soon as
+                                     you change fonts yourself in its settings, so your choice wins).
+
+Design tokens (docs/DESIGN.md section 2): floating surface = overlay colour (canvas lightened 10 %,
+darkened on light looks), 1 px border in the accent at 35 %, soft shadow; selection = accent at 30 %;
+radii concentric (highlight = panel radius - 4); padding on the 4 px grid; candidates at 18 px
+(13.5 pt), the heading step of the type scale.
+
+Cost: runs once at login (before fcitx5 starts) and when Moon Mirror changes the look; about
+20-60 ms of Python, no daemon, nothing stays running. Pure standard library (zlib PNG writer).
+"""
+
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+THEME_NAME = "yutu"
+FONT_MARKER = "# Yutu: fonts follow the look"
+
+# Yuehua fallback (the default look): moon white, ink blue, light blue.
+FALLBACK = {"canvas": "#F3F8FD", "text": "#16283C", "accent": "#3A8AC7"}
+FALLBACK_FONT = "Inter"
+FALLBACK_RADIUS = 14          # docs/DESIGN.md 2.2 default r
+MAX_RADIUS = 14               # bigger corners would not fit a one-line candidate window
+PAD = 4                       # panel padding (4 px grid); highlight radius = panel radius - PAD
+SHADOW = 16                   # elevation shadow blur (px)
+SHADOW_Y = 4                  # shadow offset down (px)
+CANDIDATE_PT = "13.5"         # 18 px at 96 dpi
+MENU_PT = "10.5"              # 14 px UI text
+
+
+# ---------------------------------------------------------------- colours
+
+def _rgb(h):
+    h = h.lstrip("#")
+    return [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+
+
+def _hex(rgb):
+    return "#%02X%02X%02X" % tuple(max(0, min(255, int(round(c)))) for c in rgb)
+
+
+def lighten(h, amount):
+    return _hex([c + (255 - c) * amount for c in _rgb(h)])
+
+
+def darken(h, amount):
+    return _hex([c * (1 - amount) for c in _rgb(h)])
+
+
+def mix(a, b, t):
+    """t = 0 -> a, t = 1 -> b."""
+    return _hex([x + (y - x) * t for x, y in zip(_rgb(a), _rgb(b))])
+
+
+def is_dark(h):
+    r, g, b = _rgb(h)
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 128   # same rule as moonmirror/render.py _is_dark
+
+
+def fcitx_color(h, alpha=1.0):
+    """fcitx5 theme colours are #RRGGBBAA."""
+    return "#%s%02x" % (h.lstrip("#")[:6].lower(), int(round(alpha * 255)))
+
+
+_DEFINE = re.compile(r"@define-color\s+([A-Za-z_]+)\s+#([0-9A-Fa-f]{6})\b")
+_VAR = re.compile(r"--([a-z-]+)\s*:\s*#([0-9A-Fa-f]{6})\b")
+
+
+def read_gtk_colours(css_text):
+    """Named colours from a GTK 4 css file; CSS variables (libadwaita 1.6+ style) win over @define-color."""
+    found = {}
+    for name, value in _DEFINE.findall(css_text):
+        found[name] = "#" + value.upper()
+    for name, value in _VAR.findall(css_text):
+        found[name.replace("-", "_")] = "#" + value.upper()
+    return found
+
+
+def roles(found):
+    canvas = found.get("window_bg_color", FALLBACK["canvas"])
+    text = found.get("window_fg_color", FALLBACK["text"])
+    accent = found.get("accent_color", FALLBACK["accent"])
+    dark = is_dark(canvas)
+    overlay = lighten(canvas, 0.10) if dark else darken(canvas, 0.04)
+    return {
+        "dark": dark,
+        "canvas": canvas,
+        "overlay": overlay,
+        "text": text,
+        "muted": mix(text, overlay, 0.45),
+        "accent": accent,
+        "shadow": darken(canvas, 0.6) if dark else darken(canvas, 0.75),
+        "shadow_alpha": 0.55 if dark else 0.22,
+    }
+
+
+# ---------------------------------------------------------------- look files
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def read_radius(config_home):
+    for name in ("yutu-look.lua", "hyprland.lua"):
+        m = re.search(r"\brounding\s*=\s*(\d+)", read_text(os.path.join(config_home, "hypr", name)))
+        if m:
+            return int(m.group(1))
+    return FALLBACK_RADIUS
+
+
+def read_font_family(config_home):
+    m = re.search(r"^\s*gtk-font-name\s*=\s*(.+?)\s*$", read_text(os.path.join(config_home, "gtk-4.0", "settings.ini")),
+                  re.M)
+    if not m:
+        return FALLBACK_FONT
+    family = re.sub(r"\s+\d+(\.\d+)?$", "", m.group(1)).strip()
+    # Only plain family names reach the fcitx5 config (one line, no quotes or control characters).
+    if not family or not re.match(r"^[A-Za-z0-9 ._-]{1,64}$", family):
+        return FALLBACK_FONT
+    return family
+
+
+# ---------------------------------------------------------------- tiny PNG drawing
+
+def png_bytes(width, height, pixels):
+    """pixels: list of rows, each a list of (r, g, b, a) 0-255. Returns PNG file bytes (RGBA, 8 bit)."""
+    raw = b"".join(b"\x00" + bytes(c for px in row for c in px) for row in pixels)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _clamp01(v):
+    return 0.0 if v < 0 else 1.0 if v > 1 else v
+
+
+def _sd_round_rect(px, py, x0, y0, x1, y1, r):
+    """Signed distance from pixel centre to a rounded rectangle (negative inside)."""
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    hx, hy = (x1 - x0) / 2 - r, (y1 - y0) / 2 - r
+    qx, qy = abs(px - cx) - hx, abs(py - cy) - hy
+    outside = (max(qx, 0) ** 2 + max(qy, 0) ** 2) ** 0.5
+    return outside + min(max(qx, qy), 0) - r
+
+
+def _over(dst, rgb, a):
+    """Premultiplied 'over'. dst = [r, g, b, a] premultiplied floats 0-1."""
+    for i in range(3):
+        dst[i] = rgb[i] * a + dst[i] * (1 - a)
+    dst[3] = a + dst[3] * (1 - a)
+
+
+def _finish(buf):
+    rows = []
+    for row in buf:
+        out = []
+        for r, g, b, a in row:
+            if a <= 0:
+                out.append((0, 0, 0, 0))
+            else:
+                out.append((int(round(r / a * 255)), int(round(g / a * 255)), int(round(b / a * 255)),
+                            int(round(a * 255))))
+        rows.append(out)
+    return rows
+
+
+def draw_panel(r, fill, border, border_alpha, shadow, shadow_alpha):
+    """Rounded panel with a 1 px border and a soft drop shadow. Returns (w, h, rows, margins dict)."""
+    left = right = SHADOW
+    top, bottom = SHADOW - SHADOW_Y, SHADOW + SHADOW_Y
+    w = left + right + 2 * r + 2
+    h = top + bottom + 2 * r + 2
+    x0, y0, x1, y1 = left, top, w - right, h - bottom
+    f, b, s = [c / 255 for c in _rgb(fill)], [c / 255 for c in _rgb(border)], [c / 255 for c in _rgb(shadow)]
+    buf = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            px, py = x + 0.5, y + 0.5
+            dst = [0.0, 0.0, 0.0, 0.0]
+            # Shadow: falls off smoothly over SHADOW px outside the (offset) panel edge.
+            ds = _sd_round_rect(px, py - SHADOW_Y, x0, y0, x1, y1, r)
+            t = _clamp01(1 - ds / SHADOW) if ds > 0 else 1.0
+            _over(dst, s, shadow_alpha * t * t * (3 - 2 * t))
+            d = _sd_round_rect(px, py, x0, y0, x1, y1, r)
+            cover = _clamp01(0.5 - d)                  # whole panel, anti-aliased edge
+            inner = _clamp01(0.5 - (d + 1))           # inside the 1 px border
+            if cover > 0:
+                # Panel body replaces the shadow under it (the shadow never shows through glass here).
+                body = [f[i] * inner + (f[i] * (1 - border_alpha) + b[i] * border_alpha) * (cover - inner)
+                        for i in range(3)]
+                for i in range(3):
+                    dst[i] = body[i] + dst[i] * (1 - cover)
+                dst[3] = cover + dst[3] * (1 - cover)
+            row.append(dst)
+        buf.append(row)
+    margins = {"left": left + r, "right": right + r, "top": top + r, "bottom": bottom + r}
+    shadow_m = {"left": left, "right": right, "top": top, "bottom": bottom}
+    return w, h, _finish(buf), margins, shadow_m
+
+
+def draw_pill(r, colour, alpha):
+    size = 2 * r + 2
+    c = [v / 255 for v in _rgb(colour)]
+    buf = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            a = _clamp01(0.5 - _sd_round_rect(x + 0.5, y + 0.5, 0, 0, size, size, r)) * alpha
+            row.append([c[0] * a, c[1] * a, c[2] * a, a])
+        buf.append(row)
+    return size, size, _finish(buf)
+
+
+def _sd_segment(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    t = _clamp01(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy))
+    return ((px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2) ** 0.5
+
+
+def draw_chevron(colour, pointing, size=16, stroke=1.75):
+    """A rounded-cap chevron (< or >), drawn on the 16 px grid."""
+    c = [v / 255 for v in _rgb(colour)]
+    tip, back = (6.0, 10.5) if pointing == "left" else (10.0, 5.5)
+    buf = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            px, py = x + 0.5, y + 0.5
+            d = min(_sd_segment(px, py, back, 4.0, tip, 8.0), _sd_segment(px, py, tip, 8.0, back, 12.0))
+            a = _clamp01(stroke / 2 + 0.5 - d)
+            row.append([c[0] * a, c[1] * a, c[2] * a, a])
+        buf.append(row)
+    return size, size, _finish(buf)
+
+
+def draw_dot(colour, size=16, radius=3.0):
+    c = [v / 255 for v in _rgb(colour)]
+    buf = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = ((x + 0.5 - size / 2) ** 2 + (y + 0.5 - size / 2) ** 2) ** 0.5 - radius
+            a = _clamp01(0.5 - d)
+            row.append([c[0] * a, c[1] * a, c[2] * a, a])
+        buf.append(row)
+    return size, size, _finish(buf)
+
+
+# ---------------------------------------------------------------- theme
+
+def _margin(section, m):
+    return ["[%s]" % section, "Left=%d" % m["left"], "Right=%d" % m["right"], "Top=%d" % m["top"],
+            "Bottom=%d" % m["bottom"], ""]
+
+
+def build(config_home):
+    """Returns ({file name: bytes}, info dict) for the theme folder."""
+    found = read_gtk_colours(read_text(os.path.join(config_home, "gtk-4.0", "gtk.css")))
+    c = roles(found)
+    radius = max(4, min(read_radius(config_home), MAX_RADIUS))
+    hl_radius = max(2, radius - PAD)
+
+    pw, ph, panel, panel_m, shadow_m = draw_panel(radius, c["overlay"], c["accent"], 0.35, c["shadow"],
+                                                  c["shadow_alpha"])
+    files = {
+        "panel.png": png_bytes(pw, ph, panel),
+        "highlight.png": png_bytes(*draw_pill(hl_radius, c["accent"], 0.30)),
+        "prev.png": png_bytes(*draw_chevron(c["muted"], "left")),
+        "next.png": png_bytes(*draw_chevron(c["muted"], "right")),
+        "radio.png": png_bytes(*draw_dot(c["accent"])),
+    }
+    content = {k: v + PAD for k, v in shadow_m.items()}
+    hl_m = {"left": hl_radius, "right": hl_radius, "top": hl_radius, "bottom": hl_radius}
+    text_m = {"left": 8, "right": 8, "top": 4, "bottom": 4}
+    click = {"left": 4, "right": 4, "top": 4, "bottom": 4}
+    lines = [
+        "# Made by yutu-input-theme from the current look (gtk-4.0/gtk.css, hypr/yutu-look.lua).",
+        "# Changes here are replaced the next time the look changes.",
+        "[Metadata]", "Name=Yutu", "Version=1", "Author=Yutu", "Description=Follows the current look", "",
+        "[InputPanel]",
+        "NormalColor=%s" % fcitx_color(c["text"]),
+        "HighlightCandidateColor=%s" % fcitx_color(c["text"]),
+        "HighlightColor=%s" % fcitx_color(c["text"]),
+        "HighlightBackgroundColor=%s" % fcitx_color(c["accent"], 0.30),
+        "CandidateLabelColor=%s" % fcitx_color(c["muted"]),
+        "HighlightCandidateLabelColor=%s" % fcitx_color(c["text"]),
+        "CandidateCommentColor=%s" % fcitx_color(c["muted"]),
+        "HighlightCandidateCommentColor=%s" % fcitx_color(c["text"]),
+        "LabelTextSizeFactor=80",
+        "EnableBlur=False",
+        "FullWidthHighlight=True",
+        "PageButtonAlignment=Last Candidate",
+        "",
+        "[InputPanel/Background]", "Image=panel.png",
+        # Used only if the picture cannot be loaded: a square panel in the same colours.
+        "Color=%s" % fcitx_color(c["overlay"]), "BorderColor=%s" % fcitx_color(c["accent"], 0.35), "BorderWidth=1", "",
+    ]
+    lines += _margin("InputPanel/Background/Margin", panel_m)
+    lines += _margin("InputPanel/ShadowMargin", shadow_m)
+    lines += _margin("InputPanel/ContentMargin", content)
+    lines += _margin("InputPanel/TextMargin", text_m)
+    lines += ["[InputPanel/Highlight]", "Image=highlight.png", "Color=%s" % fcitx_color(c["accent"], 0.30), ""]
+    lines += _margin("InputPanel/Highlight/Margin", hl_m)
+    lines += ["[InputPanel/PrevPage]", "Image=prev.png", ""]
+    lines += _margin("InputPanel/PrevPage/ClickMargin", click)
+    lines += ["[InputPanel/NextPage]", "Image=next.png", ""]
+    lines += _margin("InputPanel/NextPage/ClickMargin", click)
+    lines += [
+        "[Menu]",
+        "NormalColor=%s" % fcitx_color(c["text"]),
+        "HighlightCandidateColor=%s" % fcitx_color(c["text"]),
+        "Spacing=0",
+        "",
+        "[Menu/Background]", "Image=panel.png",
+        # Used only if the picture cannot be loaded: a square panel in the same colours.
+        "Color=%s" % fcitx_color(c["overlay"]), "BorderColor=%s" % fcitx_color(c["accent"], 0.35), "BorderWidth=1", "",
+    ]
+    lines += _margin("Menu/Background/Margin", panel_m)
+    lines += _margin("Menu/ContentMargin", content)
+    lines += _margin("Menu/TextMargin", {"left": 12, "right": 12, "top": 4, "bottom": 4})
+    lines += ["[Menu/Highlight]", "Image=highlight.png", "Color=%s" % fcitx_color(c["accent"], 0.30), ""]
+    lines += _margin("Menu/Highlight/Margin", hl_m)
+    lines += ["[Menu/Separator]", "Color=%s" % fcitx_color(c["muted"], 0.30), "",
+              "[Menu/CheckBox]", "Image=radio.png", "",
+              "[Menu/SubMenu]", "Image=next.png", ""]
+    files["theme.conf"] = "\n".join(lines).encode("utf-8")
+    info = dict(c, radius=radius, highlight_radius=hl_radius, font=read_font_family(config_home))
+    return files, info
+
+
+def write_if_changed(path, data):
+    try:
+        with open(path, "rb") as f:
+            if f.read() == data:
+                return False
+    except OSError:
+        pass
+    # A linked file (a dotfiles folder) is written where the link points, and keeps the link and its mode.
+    # The temporary file has its own name, so two runs at once never share one.
+    real = os.path.realpath(path)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".yutu-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        if os.path.exists(real):
+            shutil.copymode(real, tmp)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, real)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def update_fonts(classicui_path, family):
+    """Point Font / MenuFont at the look's family, only while Yutu's marker line is still in the file."""
+    text = read_text(classicui_path)
+    if FONT_MARKER not in text:
+        return False
+    new = re.sub(r"^Font=.*$", 'Font="%s %s"' % (family, CANDIDATE_PT), text, flags=re.M)
+    new = re.sub(r"^MenuFont=.*$", 'MenuFont="%s %s"' % (family, MENU_PT), new, flags=re.M)
+    if new == text:
+        return False
+    return write_if_changed(classicui_path, new.encode("utf-8"))
+
+
+def main(argv=None, environ=None, run=subprocess.run):
+    argv = sys.argv[1:] if argv is None else argv
+    env = os.environ if environ is None else environ
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.split("\n\n")[0] + "\n" + __doc__.split("\n\n")[1])
+        return 0
+    unknown = [a for a in argv if a not in ("--reload", "--print")]
+    if unknown:
+        print("yutu-input-theme: unknown option %s (try --help)" % unknown[0], file=sys.stderr)
+        return 2
+    home = env.get("HOME") or os.path.expanduser("~")
+    if not os.path.isabs(home):
+        print("yutu-input-theme: no home folder (HOME is not set); nothing written", file=sys.stderr)
+        return 1
+    config_home = env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    data_home = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+
+    files, info = build(config_home)
+    if "--print" in argv:
+        for k in ("canvas", "overlay", "text", "muted", "accent", "radius", "highlight_radius", "font"):
+            print("%-17s %s" % (k, info[k]))
+        return 0
+
+    theme_dir = os.path.join(data_home, "fcitx5", "themes", THEME_NAME)
+    changed = False
+    try:
+        os.makedirs(theme_dir, exist_ok=True)
+        # theme.conf last: it names the pictures, so it never points at ones not written yet.
+        for name, data in sorted(files.items(), key=lambda kv: (kv[0] == "theme.conf", kv[0])):
+            changed |= write_if_changed(os.path.join(theme_dir, name), data)
+        changed |= update_fonts(os.path.join(config_home, "fcitx5", "conf", "classicui.conf"), info["font"])
+    except OSError as e:
+        where = e.filename or theme_dir
+        print("yutu-input-theme: could not write the input window's look in %s: %s"
+              % (where, (e.strerror or str(e)).lower()), file=sys.stderr)
+        return 1
+
+    if changed and "--reload" in argv:
+        # Asks a running fcitx5 to reload its settings (and so the theme); does nothing if it is not running.
+        try:
+            run(["fcitx5-remote", "-r"], capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

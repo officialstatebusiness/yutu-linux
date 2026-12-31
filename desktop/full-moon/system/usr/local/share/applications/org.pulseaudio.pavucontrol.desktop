@@ -1,0 +1,13 @@
+[Desktop Entry]
+# Yutu's own entry for the sound mixer (package pavucontrol, extra, GPL-2.0-or-later): the same file name as the
+# package's entry ("Mixer" so that "sound" and "volume" still find the quick settings page first), so this one, in /usr/local/share, is the one the dock and the app grid show. A plain name only.
+Type=Application
+Name=Mixer
+GenericName=Mixer
+Comment=Volume of each app, speaker and microphone
+Exec=pavucontrol
+TryExec=pavucontrol
+Icon=multimedia-volume-control
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Settings;
+Keywords=mixer;speaker;microphone;apps;

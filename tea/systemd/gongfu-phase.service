@@ -1,0 +1,26 @@
+# Yutu OS - Gongfu moon phase at start-up (gongfu --boot --phase-only).
+# The rest of Gongfu runs early (gongfu.service, before the login screen). The power profile daemon starts only
+# after multi-user.target, so the moon phase is set here, after both. Dry run unless /etc/yutu/gongfu.conf says
+# mode = apply. What it did: journalctl -u gongfu-phase
+
+[Unit]
+Description=Yutu Gongfu moon phase (dry run unless /etc/yutu/gongfu.conf says mode = apply)
+After=multi-user.target power-profiles-daemon.service gongfu.service
+Wants=power-profiles-daemon.service
+ConditionPathExists=/proc/cpuinfo
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gongfu --boot --phase-only
+TimeoutStartSec=30
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+StateDirectory=yutu
+ReadWritePaths=/etc
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=multi-user.target

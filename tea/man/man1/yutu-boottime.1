@@ -1,0 +1,26 @@
+.TH "YUTU-BOOTTIME" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-boottime \- keep a history of start-up times
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-boottime \-\-show
+.fi
+.RE
+.SH "DESCRIPTION"
+Two minutes after every start \fByutu\-boottime.timer\fR adds one line to the history: the date, the kernel and how long the start took. A start that got slower after an update shows at once. The last 200 starts are kept. It only reads; the history file is its only file.
+.SH "OPTIONS"
+.TP
+\fB\-\-show\fR
+print the history.
+.TP
+\fB\-\-help\fR
+show the help.
+.SH "FILES"
+.RS 4
+.nf
+/var/log/yutu\-boottime.log
+.fi
+.RE
+.SH "SEE ALSO"
+systemd-analyze(1), yutu-hwcheck(1)

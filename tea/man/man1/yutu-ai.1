@@ -1,0 +1,46 @@
+.TH "YUTU-AI" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-ai \- connect Yutu to an AI coding assistant
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-ai COMMAND [OPTIONS]
+yutu\-ai \-\-help | \-\-version
+.fi
+.RE
+.SH "DESCRIPTION"
+Yutu does not ship the assistant. \fByutu\-ai setup\fR explains what will happen and, only after you type yes, runs the assistant's official installer. Nothing is installed or sent anywhere before that. Nothing runs in the background: every command is short and ends by itself.
+.SH "COMMANDS"
+.TP
+\fBsetup [\-\-dry\-run] [\-\-no\-link] [\-\-reinstall]\fR
+explain, then (after you type yes) run the official installer. --dry-run only says what would happen, --no-link leaves the Yutu manual unlinked, --reinstall runs the installer even when it is installed.
+.TP
+\fBwindow\fR
+set up or remove the assistant in a small window, no terminal needed.
+.TP
+\fBstatus [\-\-json]\fR
+is it installed, which version, is the manual linked.
+.TP
+\fBhere [\-\-window] [FOLDER] [\-\- OPTIONS]\fR
+open the assistant in a folder (default: this one); --window opens a new terminal window; options after -- go to the assistant.
+.TP
+\fBnew [\-\-kind python|web|shell|empty] [\-\-in BASE] NAME\fR
+make ~/Projects/NAME (or BASE/NAME) with git and a starter file.
+.TP
+\fBdoctor [\-\-json] [\-\-window]\fR
+check git, python, build tools and friends.
+.TP
+\fBterminal [FOLDER]\fR
+open a plain terminal window (works without 3D graphics too).
+.TP
+\fBlink [\-\-refresh]\fR, \fBunlink\fR
+make the assistant read the Yutu manual, or stop it; --refresh also replaces your copy of the manual with Yutu's (the old one is kept).
+.TP
+\fBmanual [\-\-json]\fR
+print the Yutu manual for assistants.
+.SH "OPTIONS"
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+show the help or the version.
+.SH "EXIT STATUS"
+0 ok, 1 error or something missing, 2 bad usage.

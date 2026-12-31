@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""yutu-install-file - install the app in a downloaded file (what a double-click on an installer runs).
+
+    yutu-install-file FILE        install it, after the system asks for your password where one is needed
+    yutu-install-file --what FILE say what kind of file it is and what would happen, change nothing
+
+Kinds:
+  Yutu / Arch package (.pkg.tar.zst, .pkg.tar.xz)   installed for everyone with the package manager (password)
+  App bundle in the shared app-bundle format (.flatpakref, .flatpak)   installed for you only, no password
+  Single-file app (.AppImage)                       copied to ~/Applications and added to the app list
+  Packages made for other systems (.deb, .rpm, .exe, .msi, .apk)   not installed: they need the separate box
+                                                    for other systems' apps, which is not set up yet
+
+Every run ends in one notification: what was installed, or the plain reason it was not. A second install waits
+for the first one and says so; nothing is turned away with "busy, try again" (the feature list, the
+rival's failures). Off by default: no file type opens with it until the owner chooses that (docs/ROADMAP.md
+"Extra features", stage B item 4). Tools: pacman, pkexec, flatpak, notify-send.
+Cost: runs only while installing.
+"""
+import fcntl
+import os
+import shutil
+import subprocess
+import sys
+
+PACKAGE_ENDINGS = (".pkg.tar.zst", ".pkg.tar.xz", ".pkg.tar.gz", ".pkg.tar")
+OTHER_SYSTEMS = (".deb", ".rpm", ".exe", ".msi", ".apk", ".snap", ".dmg")
+
+
+def kind_of(path):
+    low = os.path.basename(path).lower()
+    if low.endswith(PACKAGE_ENDINGS):
+        return "package"
+    if low.endswith((".flatpakref", ".flatpak")):
+        return "bundle"
+    if low.endswith(".appimage"):
+        return "single"
+    if low.endswith(OTHER_SYSTEMS):
+        return "other"
+    return "unknown"
+
+
+def plan(path):
+    """The command that installs it (a list), or None with the reason as the second value."""
+    k = kind_of(path)
+    if k == "package":
+        return ["pkexec", "pacman", "-U", "--noconfirm", "--needed", "--", path], None
+    if k == "bundle":
+        flag = "--from" if path.lower().endswith(".flatpakref") else "--bundle"
+        return ["flatpak", "install", "--user", "--noninteractive", flag, path], None
+    if k == "single":
+        return ["single-file"], None
+    if k == "other":
+        return None, ("%s is made for another system. Yutu keeps those apart from its own system in a separate box, "
+                      "and that box is not set up yet." % os.path.basename(path))
+    return None, "%s is not an installer Yutu knows." % os.path.basename(path)
+
+
+def runtime_dir(environ=os.environ):
+    return environ.get("XDG_RUNTIME_DIR") or "/tmp"
+
+
+def install_single(path, environ=os.environ):
+    """Copy a single-file app to ~/Applications, make it runnable, add an app-list entry. -> (ok, message)."""
+    home = environ.get("HOME", "/tmp")
+    dest_dir = os.path.join(home, "Applications")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.basename(path))
+    if os.path.abspath(path) != os.path.abspath(dest):
+        shutil.copy2(path, dest)
+    os.chmod(dest, 0o755)
+    name = os.path.basename(path)
+    for end in (".AppImage", ".appimage"):
+        if name.endswith(end):
+            name = name[:-len(end)]
+    name = name.replace("\n", " ").replace("_", " ").replace("-x86 64", "")
+    apps = os.path.join(environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "applications")
+    os.makedirs(apps, exist_ok=True)
+    entry = os.path.join(apps, "yutu-single-%s.desktop" % os.path.basename(dest).replace(" ", "_"))
+    with open(entry, "w", encoding="utf-8") as f:
+        f.write("[Desktop Entry]\nType=Application\nName=%s\nExec=\"%s\"\nIcon=application-x-executable\n"
+                "Terminal=false\nX-Yutu-SingleFile=%s\n" % (name, dest.replace('"', ""), dest))
+    return True, "%s is in your app list (the file is in Applications in your home folder)." % name
+
+
+def notify(title, body, run=subprocess.run):
+    try:
+        run(["notify-send", "-a", "Yutu", title, body], check=False)
+    except OSError:
+        pass
+
+
+def install(path, run=subprocess.run, environ=os.environ, wait_note=notify):
+    """-> (ok, message). Waits for any other install first."""
+    if not os.path.isfile(path):
+        return False, "%s is not there any more." % path
+    steps, reason = plan(path)
+    if steps is None:
+        return False, reason
+    lock_path = os.path.join(runtime_dir(environ), "yutu-install-file.lock")
+    with open(lock_path, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            wait_note("Waiting", "Another install is running; %s goes next." % os.path.basename(path))
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        if steps == ["single-file"]:
+            try:
+                return install_single(path, environ)
+            except OSError as e:
+                return False, "Could not add %s: %s." % (os.path.basename(path), e.strerror or e)
+        try:
+            r = run(steps, capture_output=True, text=True)
+        except FileNotFoundError:
+            return False, "The tool for this kind of file (%s) is not installed." % steps[0]
+        if r.returncode == 0:
+            return True, "%s is installed." % os.path.basename(path)
+        if steps[0] == "pkexec" and r.returncode in (126, 127):
+            return False, "Not installed: the password was not given."
+        last = [l for l in (r.stderr or r.stdout or "").splitlines() if l.strip()]
+        return False, "Not installed: %s" % (last[-1].strip() if last else "the installer stopped (code %d)."
+                                             % r.returncode)
+
+
+def main(argv, out=print):
+    if not argv or argv[0] in ("-h", "--help"):
+        out(__doc__.strip())
+        return 0 if argv else 2
+    if argv[0] == "--what" and len(argv) == 2:
+        steps, reason = plan(argv[1])
+        out(reason if steps is None else "%s: %s" % (kind_of(argv[1]), " ".join(steps)))
+        return 0 if steps else 1
+    if len(argv) != 1:
+        out("usage: yutu-install-file FILE | --what FILE")
+        return 2
+    ok, msg = install(argv[0])
+    notify("Installed" if ok else "Not installed", msg)
+    out(msg)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

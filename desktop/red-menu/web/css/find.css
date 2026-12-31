@@ -1,0 +1,7 @@
+/* Search extras (js/finder.js), per-game notes (js/notes.js) and the "Surprise me" shelf (js/shelf.js). */
+.search .fd-say { width: min(100%, calc(var(--u) * 980)); min-height: 1.3em; margin: calc(var(--u) * 10) 0 0; color: var(--muted); font-size: max(13px, calc(var(--u) * 18)); }
+#gamenote { margin: calc(var(--u) * 4) auto 0; max-width: min(80vw, calc(var(--u) * 900)); overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: max(12px, calc(var(--u) * 15)); color: var(--muted); text-shadow: 0 1px 12px var(--bg); }
+#gamenote[hidden] { display: none; }
+.nt .yp-row { margin: 0 0 calc(var(--u) * 14); }
+.sf .yp-tile small { font-size: .75em; opacity: .75; }

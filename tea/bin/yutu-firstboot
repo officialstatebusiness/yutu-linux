@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# yutu-firstboot - Da Hong Pao first-boot setup for Yutu OS.
+# Run once by yutu-firstboot.service (ConditionFirstBoot=yes).
+#
+# Turns on the services the Full Moon desktop needs:
+#   NetworkManager (Lapsang Souchong), power-profiles-daemon (Silver Needle),
+#   greetd (Full Moon login screen).
+# Units that are not installed are skipped. Nothing is removed or overwritten.
+#
+# What it prints goes to the journal only (see the service file): the text console has no tea rabbit, no
+# commands to type and no letters it cannot draw. Read it with: journalctl -u yutu-firstboot
+
+set -euo pipefail
+
+case "${1:-}" in
+    "") ;;
+    -h|--help)
+        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
+        exit 0 ;;
+    *)
+        echo "yutu-firstboot: takes no options (see: yutu-firstboot --help)" >&2
+        exit 2 ;;
+esac
+
+if [[ $EUID -ne 0 ]]; then
+    echo "yutu-firstboot: must run as root (it is started by systemd at first boot)" >&2
+    exit 1
+fi
+
+unit_exists() {
+    [[ "$(systemctl show -p LoadState --value "$1" 2>/dev/null || true)" == "loaded" ]]
+}
+
+has_login_user() {
+    # A normal account (UID 1000-59999) that can log in to the desktop.
+    getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ { found=1 } END { exit !found }'
+}
+
+# This runs once only (ConditionFirstBoot): a step that failed would never be tried again and never be seen.
+# So each failure is named with the command that fixes it, and the unit ends as failed, which shows in
+# "systemctl --failed" and at the top of a saved report.
+failed=""
+# Each systemctl call gets a time limit: this runs before the login screen, so a call that hangs would
+# hold up the login. The service has its own limit too (TimeoutStartSec in yutu-firstboot.service).
+WAIT="${YUTU_FIRSTBOOT_WAIT:-30}"
+sc() { timeout "$WAIT" systemctl "$@"; }
+turn_on() {
+    local unit=$1 start_now=$2
+    if ! unit_exists "$unit"; then
+        echo "  - $unit is not installed, skipped"
+        return 0
+    fi
+    if ! sc enable "$unit"; then
+        echo "  ! could not enable $unit; fix with: sudo systemctl enable --now $unit"
+        failed="${failed:+$failed }$unit"
+        return 0
+    fi
+    echo "  + $unit enabled"
+    if [[ "$start_now" == yes ]]; then
+        # --no-block: we are still inside the boot transaction; do not wait.
+        if ! sc start --no-block "$unit"; then
+            echo "  ! could not start $unit; fix with: sudo systemctl start $unit"
+            failed="${failed:+$failed }$unit"
+        fi
+    fi
+}
+
+turn_on NetworkManager.service yes
+turn_on power-profiles-daemon.service yes
+
+if has_login_user; then
+    turn_on greetd.service yes
+else
+    # No user account yet (for example on the live ISO before install):
+    # enable the login screen for next boot but keep the console for now.
+    turn_on greetd.service no
+    echo "  no user account yet: the login screen starts after one is created and the computer restarts"
+fi
+
+if [[ -n "$failed" ]]; then
+    echo "  first start setup did not finish for: $failed"
+    exit 1
+fi

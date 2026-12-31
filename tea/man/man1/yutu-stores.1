@@ -1,0 +1,44 @@
+.TH "YUTU-STORES" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-stores \- set up three more game stores next to the game store app
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-stores [status | setup | update | remove | window] [\-\-yes] [\-\-dry\-run] [\-\-no\-tool\-manager]
+.fi
+.RE
+.SH "DESCRIPTION"
+Sets up one game launcher that talks to three more game stores and runs games made for another system. Everything is per user: no admin password, nothing outside your home folder changes, and \fBremove\fR undoes it. You sign in to each store yourself inside the launcher; Yutu never sees or stores a password. Run it as your normal user, not with sudo.
+.SH "COMMANDS"
+.TP
+\fBstatus\fR
+what is installed (the default).
+.TP
+\fBsetup\fR
+install the launcher (and the compatibility tool manager).
+.TP
+\fBupdate\fR
+update them.
+.TP
+\fBremove\fR
+remove them.
+.TP
+\fBwindow\fR
+the same in a small window.
+.SH "OPTIONS"
+.TP
+\fB\-\-yes\fR
+do not ask.
+.TP
+\fB\-\-dry\-run\fR
+only print what would run.
+.TP
+\fB\-\-no\-tool\-manager\fR
+with setup: leave out the compatibility tool manager.
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+show the help or the version.
+.SH "EXIT STATUS"
+0 ok, 1 error or something missing, 2 bad usage.
+.SH "SEE ALSO"
+yutu-game(1)

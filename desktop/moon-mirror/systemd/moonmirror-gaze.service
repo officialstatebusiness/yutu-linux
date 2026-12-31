@@ -1,0 +1,35 @@
+[Unit]
+Description=Moon Mirror gaze (camera viewer tracking for wallpapers that look at you)
+Documentation=file:///usr/local/share/moonmirror/README.md
+PartOf=graphical-session.target
+# A broken camera must not cause a restart loop: at most 3 starts a minute.
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+# Started by Moon Mirror only when gaze.enabled is on AND the wallpaper is a shader that follows the
+# viewer. The camera itself is opened only while the desktop is visible (not covered, not locked, screen
+# on, no game); otherwise this process sleeps on events with the camera closed.
+ExecStart=/usr/local/bin/moonmirror gaze run
+# Even after a crash or a kill: state file "off", "0 0 2.2 0" to the desk, eye removed from the bar.
+ExecStopPost=/usr/local/bin/moonmirror gaze cleanup
+Restart=on-failure
+RestartSec=5
+# Exit code 3 = camera missing, busy, not allowed, or detector not installed: say so once, do not retry.
+RestartPreventExitStatus=3
+# Privacy: camera frames never leave this process. No internet or other network sockets at all; only
+# local Unix sockets (the window manager, the desk) and netlink (local kernel device messages).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+# Nothing in GStreamer may write pipeline dumps or debug files.
+UnsetEnvironment=GST_DEBUG_DUMP_DOT_DIR GST_DEBUG_FILE GST_TRACERS
+# One detector thread, no OpenCV chatter (gaze.py also pins itself to one CPU).
+Environment=OPENCV_FOR_THREADS_NUM=1 OPENCV_LOG_LEVEL=FATAL
+# Background work: never compete with a game for the CPU.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=idle
+# Measured ~71 MB resident with the camera pipeline open (builder VM, offline frames).
+MemoryHigh=150M
+MemoryMax=250M

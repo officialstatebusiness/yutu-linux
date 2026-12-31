@@ -1,0 +1,238 @@
+# Yutu OS - packages the Full Moon desktop and tea tools need (Arch repos, Dec 2026).
+# For the os/archiso builder to merge into packages.x86_64. One per line.
+# The game store client needs the [multilib] repo enabled in the profile's pacman.conf.
+hyprland
+hyprpaper
+hyprpolkitagent
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
+waybar
+fuzzel
+mako
+kitty
+# foot (extra, MIT): software-drawn terminal; AI Code and Terminal fall back to it when kitty has no OpenGL
+# (virtual machines without 3D, the nomodeset safe start). Runs only while its window is open.
+foot
+fastfetch
+greetd
+# greetd-tuigreet: text login, kept as the automatic fallback of the graphical one (yutu-greeter-session)
+greetd-tuigreet
+# cage (extra, MIT): one-window kiosk compositor for the graphical login (yutu-greeter); pulls in wlroots0.20.
+# Exits at login, so nothing of it stays running.
+cage
+power-profiles-daemon
+networkmanager
+pipewire
+pipewire-pulse
+wireplumber
+brightnessctl
+gtk3
+gtk4
+glib2
+ttf-sarasa-gothic
+noto-fonts
+noto-fonts-cjk
+noto-fonts-emoji
+# ttf-nerd-fonts-symbols (extra, MIT): symbols-only icon font for the bar's status icons (Wi-Fi fan, speaker,
+# battery, sun); Moon Mirror's tokens.ICON_FONT. About 2 MB, no text glyphs.
+ttf-nerd-fonts-symbols
+pacman-contrib
+snapper
+steam
+
+# --- Askaroo runtime (askaroo/packaging/packages-runtime.txt, design section 4.1) ---
+# Names already listed above are not repeated. Build-host and test-VM packages never go here.
+python
+python-gobject
+python-cairo
+python-cryptography
+libadwaita
+gtk4-layer-shell
+cairo
+pango
+gdk-pixbuf2
+libepoxy
+mesa
+libglvnd
+wayland
+libxkbcommon
+at-spi2-core
+libei
+xdg-desktop-portal
+xdg-user-dirs
+speech-dispatcher
+espeak-ng
+enchant
+hunspell
+hunspell-en_us
+hunspell-de
+hunspell-es_es
+hunspell-ru
+gstreamer
+gst-plugins-base
+gst-plugins-good
+gst-plugins-bad
+gst-plugins-ugly
+gst-plugin-pipewire
+gst-plugin-va
+gst-python
+poppler-glib
+libsoup3
+geoclue
+upower
+bluez
+wl-clipboard
+grim
+libnotify
+iso-codes
+tzdata
+libwebp
+giflib
+libheif
+sdl3
+fluidsynth
+soundfont-fluid
+plocate
+localsearch
+tinysparql
+inter-font
+ttf-atkinson-hyperlegible
+
+# --- Moon Mirror + gaming (game mode, Moon Gate session, shader wallpapers) ---
+gamescope
+gamemode
+lib32-gamemode
+mangohud
+zram-generator
+# earlyoom: freeze protection with zram-only swap (settings: earlyoom.service.d/yutu.conf)
+earlyoom
+# ntsync-autoload: loads the ntsync kernel module, faster sync for games made for another
+# operating system (kernel 6.14+)
+ntsync-autoload
+# scx-scheds, scx-tools (extra, GPL-2.0): processor schedulers for games and their loader, for Moon Mirror >
+# Advanced > Speed tests. Off by default; the loader starts only when that setting asks for it.
+scx-scheds
+scx-tools
+python-opengl
+# Moon Mirror viewer tracking (moonmirror-gaze.service, off until the owner switches it on): the GStreamer
+# face detector element; pulls in opencv (its cascade files are the detector's model, nothing downloaded).
+# extra, LGPL-2.1-or-later (plugin) / Apache-2.0 (opencv). About +144 MiB installed (pacman -Sp, 16 Dec 2026).
+gst-plugin-opencv
+
+# --- Looks: icon theme for the Chinese looks (checked on archlinux.org, 15 Dec 2026) ---
+# extra, GPL-3.0
+papirus-icon-theme
+
+# --- AI coding helper (tea/bin/yutu-ai, docs/AI-CODING.md; repos checked on archlinux.org, 15 Dec 2026) ---
+# git (extra): version control, `yutu-ai new` uses it. base-devel (core): compilers and make.
+# ripgrep, fd, jq (extra): fast search, file finder, JSON. github-cli (extra): `gh`.
+# code (extra): open-source graphical code editor. uv (extra): fast Python environments.
+git
+base-devel
+ripgrep
+fd
+jq
+github-cli
+code
+uv
+
+# --- Lock screen and idle (skel hypr/yutu-lock.lua, hypridle.conf, hyprlock.conf; system yutu-idle) ---
+# hyprlock (extra): the lock screen. hypridle (extra): dims, locks, screen off, sleep on battery; one sleeping
+# process. brightnessctl and inter-font are listed above.
+hyprlock
+hypridle
+
+# --- Quick settings and volume/brightness pop-ups (desktop/quick-moon, yutu-quick) ---
+# bluez-utils (extra): bluetoothctl for the Bluetooth toggle (bluez itself is listed above).
+# gsettings-desktop-schemas: listed once, in the "One look" section below (also needed here for color-scheme).
+bluez-utils
+
+# --- Basic apps (docs/DESIGN.md item 9; skel mimeapps.list) ---
+# nautilus: GTK4/libadwaita file manager (GPL-3.0-or-later). gvfs: trash, USB drives, phones.
+nautilus
+gvfs
+# loupe: image viewer (GTK4/libadwaita, sandboxed image loaders via bubblewrap)
+loupe
+# showtime: video player (GTK4/libadwaita, GStreamer)
+showtime
+# papers: PDF/document viewer (GTK4/libadwaita)
+papers
+# gnome-text-editor: text editor (GTK4/libadwaita)
+gnome-text-editor
+# firefox: web browser (MPL-2.0). Until now Yutu shipped no browser at all.
+firefox
+# thumbnails in the file manager: video, webp
+ffmpegthumbnailer
+webp-pixbuf-loader
+# --- Screenshots (tea/bin/yutu-shot, skel hypr/yutu-shot.lua). grim, wl-clipboard, libnotify, jq are listed. ---
+# slurp: area chooser
+slurp
+# --- Chinese input (fcitx5 + Pinyin; skel hypr/yutu-input.lua, tea/bin/yutu-input-theme) ---
+# fcitx5-chinese-addons pulls in qt6-webengine (only loaded for its dictionary-import page; no idle cost).
+# Lighter option if disk space matters: fcitx5-rime + rime-pinyin-simp (change skel fcitx5/profile to rime).
+fcitx5
+fcitx5-chinese-addons
+fcitx5-gtk
+fcitx5-qt
+fcitx5-configtool
+
+# --- One look for every app (skel hypr/yutu-theming.lua, system yutu-theme-sync) ---
+# papirus-icon-theme, inter-font, ttf-sarasa-gothic and noto-fonts-cjk are listed above.
+# adw-gtk-theme (extra): libadwaita design for GTK 3 apps (themes adw-gtk3 / adw-gtk3-dark)
+adw-gtk-theme
+# qt6ct / qt5ct (extra): Qt 6 / Qt 5 colours, icons, fonts from the look
+qt6ct
+qt5ct
+# qt6-wayland / qt5-wayland (extra): Qt apps run natively on Wayland
+qt6-wayland
+qt5-wayland
+# breeze-cursors (extra, LGPL-2.0-or-later, no deps): default cursor Breeze_Light
+breeze-cursors
+# gsettings-desktop-schemas (extra): org.gnome.desktop.interface keys (theme, cursor, fonts, color-scheme)
+gsettings-desktop-schemas
+
+# --- More game stores (tea/bin/yutu-stores, tea/applications, tea/share/games.md) ---
+# flatpak (extra, LGPL-2.1-or-later): runs the third-party launcher for other game stores from Flathub
+# per user, only when the owner asks (yutu-stores); Arch's package already lists Flathub.
+flatpak
+# lib32-mangohud (multilib, MIT): FPS overlay for 32-bit games (mangohud is listed above)
+lib32-mangohud
+
+# --- Dock, app grid and the top bar's clicks (system yutu-dock, yutu-bar-open; skel hypr/hyprland.lua) ---
+# yutu-dock is Yutu's own code (GTK 4 + gtk4-layer-shell + python-gobject, all listed above); it opens apps with
+# gtk-launch (gtk3, listed above). Named here because the session start and the bar helper call them directly:
+# dbus (core): dbus-update-activation-environment, run first at login so services and portals see the display.
+# util-linux (core): logger, one journal line per bar click (journalctl -t yutu-bar).
+dbus
+util-linux
+
+# --- Game menu (desktop/moon-terrace, yutu-pad; docs/HOME-AND-DESKTOP-DESIGN.md) ---
+# libmanette (extra, LGPL-2.1-or-later): reads game pads inside the menu's own window while it is shown. The menu
+# works by keyboard and mouse without it. The toolkit, drawing and layer packages it needs are listed above.
+libmanette
+
+# --- A website as its own app (tea/bin/yutu-webapp; docs/ROADMAP.md "Extra features") ---
+# webkitgtk-6.0 (extra, LGPL-2.1-or-later): the web view for those windows. Runs only while such a window is open;
+# without it yutu-webapp opens the site in the web browser. Installed size: measure on the next image build.
+webkitgtk-6.0
+
+# --- Sound mixer and system monitor (extra features; Yutu's own entries in
+#     system/usr/local/share/applications give them plain names). Checked on test copy 26, 28 Dec 2026. ---
+# pavucontrol (extra, GPL-2.0-or-later, ~1 MB): volume of each app, speaker and microphone. Runs only while open.
+pavucontrol
+# resources (extra, GPL-3.0-or-later, ~9 MB): processes, processor, memory, disks, network, graphics card. Only while open.
+resources
+
+# --- Talk to type (tea/bin/yutu-talk; sources passed by the COO 28 Dec 2026). The voice model is NOT on the image:
+#     it is downloaded only after the person says yes, checked against its checksum. ---
+# whisper-cpp (extra, MIT, ~3.4 MB): turns the speech into words, runs only while it does.
+whisper-cpp
+# wtype (extra, MIT, small): types the words into the window in front (Wayland).
+wtype
+
+# --- Box for other systems (tea/bin/yutu-box). Only the tools are on the image: the box's own
+#     system (~2.2 GB, estimate) is downloaded only when the person switches the box on. cage is already listed above. ---
+# podman (extra, Apache-2.0): runs the box without administrator rights; runs only while a boxed program is open.
+podman
+# passt (extra, GPL-2.0-or-later): gives the box its own private network connection (pasta), with home-network blocks.
+passt

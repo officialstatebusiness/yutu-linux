@@ -1,0 +1,62 @@
+.TH "DHP" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+dhp \- Da Hong Pao, a friendly face for systemctl
+.SH "SYNOPSIS"
+.RS 4
+.nf
+dhp list
+dhp status|start|stop|restart TEA\-OR\-UNIT
+dhp enable|disable [\-\-now] TEA\-OR\-UNIT
+dhp brew [\-\-user]
+dhp \-\-help | \-\-version
+.fi
+.RE
+.SH "DESCRIPTION"
+\fBdhp\fR shows and changes Yutu's services by their tea names, grouped by what they do. Every action is passed straight to \fBsystemctl\fR, so services behave exactly as on any other system; \fBdhp\fR only adds the names, the groups and colour.
+.PP
+A tea name can be typed in any case, with or without spaces or dashes, and a unique start of a name is enough. Any normal unit name works too (\fB.service\fR is added when no type is given). Units the names file marks \fBuser:\fR are run with \fBsystemctl \-\-user\fR.
+.SH "COMMANDS"
+.TP
+\fBlist\fR
+every named service by group: running, stopped, failed or not installed, and whether it starts at boot.
+.TP
+\fBstatus\fR, \fBstart\fR, \fBstop\fR, \fBrestart\fR, \fBenable\fR, \fBdisable\fR
+the same as the systemctl command of that name. Stopping or disabling the login screen, networking or a system service asks first.
+.TP
+\fBbrew\fR
+reload unit files after editing them (\fBsystemctl daemon\-reload\fR).
+.SH "OPTIONS"
+.TP
+\fB\-y\fR, \fB\-\-yes\fR
+do not ask before stopping or disabling an important service (needed without a terminal).
+.TP
+\fB\-\-now\fR
+with enable or disable: also start or stop the service right away.
+.TP
+\fB\-\-user\fR
+with brew: reload the per-user units.
+.TP
+\fB\-\-help\fR, \fB\-\-version\fR
+show the help or the version.
+.SH "FILES"
+The first one found is used:
+.PP
+.RS 4
+.nf
+$DHP_TEA_NAMES
+~/.config/yutu/tea\-names.conf
+/usr/local/share/yutu/tea\-names.conf
+.fi
+.RE
+.PP
+Each line: \fBgroup | tea name | unit | note\fR.
+.SH "EXAMPLES"
+.RS 4
+.nf
+dhp status lapsang\-souchong
+dhp restart "Full Moon"
+dhp enable \-\-now silver\-needle
+.fi
+.RE
+.SH "SEE ALSO"
+moonphase(1), systemctl(1)

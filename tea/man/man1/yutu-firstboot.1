@@ -1,0 +1,19 @@
+.TH "YUTU-FIRSTBOOT" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-firstboot \- Da Hong Pao first-boot setup
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-firstboot
+.fi
+.RE
+.SH "DESCRIPTION"
+Run once by \fByutu\-firstboot.service\fR at the first start. It switches on the services the Full Moon desktop needs: networking (Lapsang Souchong), power profiles (Silver Needle) and the login screen (Full Moon). Services that are not installed are skipped; nothing is removed or overwritten. Without a user account yet, the login screen is switched on for the next start only.
+.PP
+What it prints goes to the journal: \fBjournalctl \-u yutu\-firstboot\fR.
+.SH "OPTIONS"
+.TP
+\fB\-\-help\fR
+show the help (it then does nothing else).
+.SH "SEE ALSO"
+dhp(1)

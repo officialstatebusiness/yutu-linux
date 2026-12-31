@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Hidden: low-level look settings for one app toolkit; Moon Mirror sets the look for every app.
+Type=Application
+Name=Qt5 Settings
+Exec=qt5ct
+NoDisplay=true

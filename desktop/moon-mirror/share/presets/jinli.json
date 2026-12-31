@@ -1,0 +1,75 @@
+{
+  "name": "Jinli 锦鲤",
+  "colors": {
+    "background": "#071A1C",
+    "surface": "#12433F",
+    "text": "#EAF4EF",
+    "muted": "#93B3AC",
+    "accent": "#3E8F84",
+    "accent2": "#1F5C3A",
+    "accent3": "#E8642C",
+    "urgent": "#D9423A"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "koi-pond",
+    "fps": 24,
+    "speed": 1.0,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "pill",
+    "position": "bottom",
+    "height": 34,
+    "opacity": 0.82,
+    "left": [
+      "yutu",
+      "moonphase"
+    ],
+    "center": [
+      "workspaces"
+    ],
+    "right": [
+      "clock",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "moons"
+  },
+  "windows": {
+    "gaps_in": 8,
+    "gaps_out": 16,
+    "border_size": 2,
+    "rounding": 16,
+    "rounding_power": 2.5,
+    "border_colors": [
+      "#E8642C",
+      "#F2EDE4",
+      "#3E8F84"
+    ],
+    "border_angle": 60,
+    "inactive_border": "#93B3AC33",
+    "inactive_opacity": 0.95,
+    "blur": true,
+    "blur_size": 5,
+    "blur_passes": 2,
+    "blur_vibrancy": 0.2,
+    "shadow": true,
+    "shadow_range": 14,
+    "shadow_color": "#020A0BCC"
+  },
+  "animations": {
+    "style": "drift",
+    "speed": 0.9
+  },
+  "widgets": {
+    "show": [
+      "clock"
+    ],
+    "corner": "top-right",
+    "scale": 1.0
+  },
+  "version": 1
+}

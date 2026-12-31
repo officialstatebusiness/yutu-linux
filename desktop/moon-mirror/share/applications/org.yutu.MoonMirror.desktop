@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Appearance
+GenericName=Look and Feel
+Comment=Looks, wallpapers, bar, dock, windows, motion, widgets and the game menu
+Exec=moonmirror
+Icon=org.yutu.MoonMirror
+Terminal=false
+Categories=Settings;DesktopSettings;GTK;
+Keywords=settings;preferences;options;look;appearance;dark;light;dark mode;text size;night light;moon mirror;theme;wallpaper;colour;color;bar;dock;blur;animation;cursor;icons;fonts;widgets;game;menu;tiles;performance;
+StartupNotify=true

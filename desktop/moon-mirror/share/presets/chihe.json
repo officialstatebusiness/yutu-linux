@@ -1,0 +1,81 @@
+{
+  "name": "Chihe 赤核",
+  "colors": {
+    "background": "#070203",
+    "surface": "#3A0A10",
+    "text": "#FFF1EE",
+    "muted": "#C9A09A",
+    "accent": "#FF2A3A",
+    "accent2": "#FF7A45",
+    "accent3": "#FFD1C4",
+    "urgent": "#FF5A6E"
+  },
+  "wallpaper": {
+    "kind": "shader",
+    "shader": "red-core",
+    "animate": false,
+    "fps": 30,
+    "speed": 1.0,
+    "file": "/usr/share/backgrounds/yutu/full-moon-karst-askaroo.png"
+  },
+  "bar": {
+    "style": "glass",
+    "height": 34,
+    "opacity": 0.7,
+    "left": [
+      "yutu",
+      "workspaces",
+      "window"
+    ],
+    "center": [
+      "clock"
+    ],
+    "right": [
+      "cpu",
+      "memory",
+      "gamemode",
+      "audio",
+      "network",
+      "battery",
+      "tray"
+    ],
+    "workspace_style": "dots",
+    "glow": 0.7,
+    "motion": "hover"
+  },
+  "windows": {
+    "gaps_in": 8,
+    "gaps_out": 18,
+    "border_size": 2,
+    "rounding": 16,
+    "rounding_power": 3.0,
+    "border_colors": [
+      "#FF2A3A",
+      "#FF7A45",
+      "#FF2A3A",
+      "#7A0A14"
+    ],
+    "border_angle": 45,
+    "inactive_border": "#C9A09A33",
+    "inactive_opacity": 0.92,
+    "blur": true,
+    "blur_size": 8,
+    "blur_passes": 3,
+    "blur_vibrancy": 0.35,
+    "shadow": true,
+    "shadow_range": 20,
+    "shadow_color": "#8F7BFF44"
+  },
+  "animations": {
+    "style": "calm",
+    "speed": 1.0,
+    "open_style": "zoom"
+  },
+  "screen_fx": {
+    "enabled": true,
+    "edge_glow": 0.35,
+    "edge_glow_style": "breathe",
+    "edge_glow_width": 16
+  },
+  "version": 2
+}

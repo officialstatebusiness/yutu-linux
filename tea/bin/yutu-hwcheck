@@ -1,0 +1,693 @@
+#!/usr/bin/env python3
+"""yutu-hwcheck: one command that checks Yutu on a real computer and writes one plain text report.
+
+Type in a terminal on the computer started from the Yutu stick, with the game pad plugged in or paired:
+
+    yutu-hwcheck
+
+What it does, in order (about two minutes; nothing on the computer is changed):
+  1. Start-up time: systemd-analyze time and the slowest steps (critical-chain), plus the last
+     lines of yutu-boottime's log when an installed Yutu keeps one.
+  2. The game menu: shows it (yutu-terrace show), waits SETTLE seconds, then measures for
+     IDLE_SECONDS: memory used (MemTotal - MemAvailable, plus swap), how busy the processor is
+     when nobody touches anything (from /proc/stat), and the five busiest programs. --no-menu
+     measures whatever is on the screen instead.
+  3. The game pad: finds every connected pad (an input device with gamepad or joystick buttons,
+     read from /sys/class/input), lists each button, d-pad direction, stick and trigger it says it
+     has, and asks you to press each one. The pad is held for this test only (EVIOCGRAB), so the
+     menu does not react to the presses. It ends when everything has been seen or after
+     PAD_SECONDS; anything not seen is listed by name. A pad may list a button it does not
+     really have: the report says so.
+  4. Health: temperatures at idle (every readable sensor), kernel error lines of this start and
+     failed services.
+  5. Saves one text file "yutu-hwcheck-<date>.txt" in folder "Yutu reports" on the USB stick, the
+     same way "Save a report" (yutu-report) does, else in the home folder. Hardware addresses,
+     serial numbers and Wi-Fi names are left out the same way.
+
+Options: --print (show the report, save nothing), --out FOLDER (save there instead), --no-menu,
+--no-pad, --settle S, --idle S, --pad-seconds S.
+Exit codes: 0 saved, 1 could not save, 2 bad usage.
+"""
+
+import argparse
+import datetime
+import importlib.machinery
+import importlib.util
+import os
+import re
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+VERSION = "0.3.0"
+PROG = "yutu-hwcheck"
+SETTLE = 20
+IDLE_SECONDS = 30
+PAD_SECONDS = 90
+
+# struct input_event on 64-bit: two 64-bit numbers (time), __u16 type, __u16 code, __s32 value.
+EVENT_FORMAT = "llHHi"
+EVENT_SIZE = struct.calcsize(EVENT_FORMAT)
+EV_KEY, EV_ABS = 1, 3
+EVIOCGRAB = 0x40044590          # _IOW('E', 0x90, int)
+BTN_JOYSTICK, BTN_GAMEPAD = 0x120, 0x130
+ABS_HAT0X, ABS_HAT0Y = 0x10, 0x11
+
+# Position names, not printed letters: pads from different makers put different letters on the same place.
+BUTTON_NAMES = {
+    0x130: "bottom face button", 0x131: "right face button", 0x132: "extra button C",
+    0x133: "top face button", 0x134: "left face button", 0x135: "extra button Z",
+    0x136: "left shoulder", 0x137: "right shoulder", 0x138: "left trigger (as a button)",
+    0x139: "right trigger (as a button)", 0x13a: "select / back / share", 0x13b: "start / menu / options",
+    0x13c: "home button", 0x13d: "left stick press", 0x13e: "right stick press",
+    0x220: "d-pad up", 0x221: "d-pad down", 0x222: "d-pad left", 0x223: "d-pad right",
+    0x2c0: "back paddle 1", 0x2c1: "back paddle 2", 0x2c2: "back paddle 3", 0x2c3: "back paddle 4",
+}
+AXIS_NAMES = {
+    0x00: "left stick left/right", 0x01: "left stick up/down", 0x02: "left trigger",
+    0x03: "right stick left/right", 0x04: "right stick up/down", 0x05: "right trigger",
+    0x09: "right trigger", 0x0a: "left trigger",
+}
+HAT_NAMES = {(ABS_HAT0X, -1): "d-pad left", (ABS_HAT0X, 1): "d-pad right",
+             (ABS_HAT0Y, -1): "d-pad up", (ABS_HAT0Y, 1): "d-pad down"}
+
+REPORT_TOOL = os.path.join(os.path.dirname(os.path.realpath(__file__)), "yutu-report")
+
+
+def read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def run(argv, timeout=60):
+    env = dict(os.environ, LC_ALL="C", SYSTEMD_PAGER="", SYSTEMD_COLORS="0")
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=timeout, env=env)
+    except FileNotFoundError:
+        return 127, "(%s is not installed)" % argv[0]
+    except subprocess.TimeoutExpired:
+        return 124, "(%s stopped after %d s)" % (argv[0], timeout)
+    except OSError as e:
+        return 126, "(%s could not run: %s)" % (argv[0], e)
+    return p.returncode, p.stdout.decode("utf-8", "replace").strip()
+
+
+# ---------- start-up ----------
+
+def startup_seconds(text):
+    """The total from 'systemd-analyze time' ('... = 1min 2.345s'), in seconds, or None."""
+    m = re.search(r"=\s*((?:\d+min\s*)?[\d.]+m?s)\s*$", text.splitlines()[0] if text else "")
+    if not m:
+        return None
+    total = 0.0
+    for num, unit in re.findall(r"([\d.]+)(min|ms|s)", m.group(1)):
+        total += float(num) * {"min": 60, "s": 1, "ms": 0.001}[unit]
+    return round(total, 1)
+
+
+def startup(runner=run, sleep=time.sleep, tries=60):
+    for i in range(tries):                      # "Bootup is not yet finished" while services still start (5 min)
+        if i == 1:
+            say("Waiting for start-up to finish (up to 5 minutes)...")
+        rc, out = runner(["systemd-analyze", "time"])
+        if rc == 0:
+            break
+        sleep(5)
+    _rc, chain = runner(["systemd-analyze", "critical-chain", "--no-pager"])
+    log = read_text("/var/log/yutu-boottime.log")
+    _rc, jobs = runner(["systemctl", "list-jobs", "--no-legend", "--plain"])   # what start-up still waits on
+    _rc, blame = runner(["systemd-analyze", "blame", "--no-pager"])
+    return {"seconds": startup_seconds(out) if rc == 0 else None, "time": out,
+            "chain": "\n".join(chain.splitlines()[:20]), "history": "\n".join(log.splitlines()[-10:]),
+            "waiting": waiting_units(jobs), "blame": [l.strip() for l in blame.splitlines() if l.strip()][:8]}
+
+
+def waiting_units(text):
+    """Unit names from 'systemctl list-jobs --no-legend' (JOB UNIT TYPE STATE), running ones first."""
+    rows = [l.split() for l in text.splitlines() if len(l.split()) >= 4 and l.split()[0].isdigit()]
+    rows.sort(key=lambda r: r[3] != "running")
+    return [r[1] for r in rows]
+
+
+# ---------- memory and idle processor ----------
+
+def meminfo(text):
+    vals = {}
+    for line in text.splitlines():
+        k, _, rest = line.partition(":")
+        num = rest.split()
+        if num and num[0].isdigit():
+            vals[k] = int(num[0])               # kB
+    total, avail = vals.get("MemTotal", 0), vals.get("MemAvailable", 0)
+    swap = vals.get("SwapTotal", 0) - vals.get("SwapFree", 0)
+    return {"total_mb": total // 1024, "used_mb": (total - avail) // 1024, "swap_used_mb": swap // 1024}
+
+
+def cpu_times(text):
+    """(busy, total) jiffies from the first 'cpu' line of /proc/stat."""
+    parts = text.splitlines()[0].split()[1:]
+    nums = [int(x) for x in parts[:8]]
+    idle = nums[3] + (nums[4] if len(nums) > 4 else 0)          # idle + iowait
+    return sum(nums) - idle, sum(nums)
+
+
+def busy_percent(before, after):
+    db, dt = after[0] - before[0], after[1] - before[1]
+    return round(100.0 * db / dt, 1) if dt > 0 else 0.0
+
+
+def proc_ticks(proc="/proc"):
+    out = {}
+    for pid in os.listdir(proc):
+        if not pid.isdigit():
+            continue
+        raw = read_text(os.path.join(proc, pid, "stat"))
+        if ")" not in raw:
+            continue
+        name = raw[raw.find("(") + 1:raw.rfind(")")]
+        if name.startswith(("python", "sh", "bash", "node", "perl")):
+            args = read_text(os.path.join(proc, pid, "cmdline")).split("\0")
+            script = next((a for a in args[1:] if a and not a.startswith("-")), "")
+            if script:
+                name = "%s %s" % (name, os.path.basename(script))
+        fields = raw[raw.rfind(")") + 2:].split()
+        try:
+            out[int(pid)] = (name, int(fields[11]) + int(fields[12]))   # utime + stime
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def busiest(before, after, seconds, hz=100, n=5):
+    rows = []
+    for pid, (name, t) in after.items():
+        if pid in before:
+            d = t - before[pid][1]
+            if d > 0:
+                rows.append((round(100.0 * d / hz / seconds, 1), name, pid))
+    rows.sort(reverse=True)
+    return rows[:n]
+
+
+def gpu_memory(runner=run, drm="/sys/class/drm"):
+    rows = []
+    try:
+        cards = sorted(c for c in os.listdir(drm) if re.fullmatch(r"card\d+", c))
+    except OSError:
+        cards = []
+    for c in cards:
+        used = read_text(os.path.join(drm, c, "device", "mem_info_vram_used"))
+        if used.isdigit():
+            rows.append("%s: %d MB of graphics memory used" % (c, int(used) // 2**20))
+    if shutil.which("nvidia-smi"):
+        rc, out = runner(["nvidia-smi", "--query-gpu=name,memory.used", "--format=csv,noheader"])
+        if rc == 0:
+            rows.append("discrete graphics: " + out)
+    return rows
+
+
+def idle_check(show_menu=True, settle=SETTLE, seconds=IDLE_SECONDS, runner=run, sleep=time.sleep, proc="/proc"):
+    notes = []
+    if show_menu:
+        if shutil.which("yutu-terrace"):
+            rc, out = runner(["yutu-terrace", "show"])
+            notes.append("game menu shown" if rc == 0 else "game menu did not open: " + out[:200])
+        else:
+            notes.append("yutu-terrace is not on this system; measured the screen as it is")
+    else:
+        notes.append("measured the screen as it is (--no-menu)")
+    say("Leave the computer alone for %d seconds while it measures..." % (settle + seconds))
+    sleep(settle)
+    s0, p0 = cpu_times(read_text(os.path.join(proc, "stat"))), proc_ticks(proc)
+    sleep(seconds)
+    s1, p1 = cpu_times(read_text(os.path.join(proc, "stat"))), proc_ticks(proc)
+    mem = meminfo(read_text(os.path.join(proc, "meminfo")))
+    hz = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    stats = ""
+    if show_menu and shutil.which("yutu-terrace"):
+        _rc, stats = runner(["yutu-terrace", "stats"])
+    return {"busy": busy_percent(s0, s1), "mem": mem, "top": busiest(p0, p1, seconds, hz),
+            "gpu": gpu_memory(runner), "notes": notes, "menu_stats": stats, "seconds": seconds}
+
+
+# ---------- health: temperatures, kernel errors, failed services ----------
+
+def temperatures(sys_root="/sys"):
+    """[(sensor, degrees C)] from hwmon (name + each temp*_input) and thermal zones, hottest first."""
+    rows = []
+    hw = os.path.join(sys_root, "class", "hwmon")
+    for h in sorted(os.listdir(hw)) if os.path.isdir(hw) else []:
+        name = read_text(os.path.join(hw, h, "name")) or h
+        try:
+            files = sorted(f for f in os.listdir(os.path.join(hw, h)) if re.fullmatch(r"temp\d+_input", f))
+        except OSError:
+            continue
+        for f in files:
+            v = read_text(os.path.join(hw, h, f))
+            label = read_text(os.path.join(hw, h, f.replace("_input", "_label")))
+            if v.lstrip("-").isdigit():
+                rows.append(("%s %s" % (name, label or f[:-6]), round(int(v) / 1000.0, 1)))
+    tz = os.path.join(sys_root, "class", "thermal")
+    for z in sorted(os.listdir(tz)) if os.path.isdir(tz) else []:
+        if z.startswith("thermal_zone"):
+            v = read_text(os.path.join(tz, z, "temp"))
+            if v.lstrip("-").isdigit():
+                rows.append(("%s (%s)" % (read_text(os.path.join(tz, z, "type")) or "zone", z), round(int(v) / 1000.0, 1)))
+    rows = [r for r in rows if -40 < r[1] < 150]            # drop sensors that read nonsense
+    rows.sort(key=lambda r: -r[1])
+    return rows
+
+
+def disks(runner=run, root="/"):
+    """Free space on / and a health line for each whole disk (smartctl -H; needs admin rights)."""
+    try:
+        st = os.statvfs(root)
+        free = (round(st.f_bavail * st.f_frsize / 2**30, 1), round(st.f_blocks * st.f_frsize / 2**30, 1))
+    except OSError:
+        free = None
+    rows = []
+    _rc, out = runner(["lsblk", "-dn", "-o", "NAME,TYPE,RM"])
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or parts[1] != "disk" or parts[0].startswith(("zram", "loop", "sr")):
+            continue
+        rows.append((parts[0], disk_health(runner, "/dev/" + parts[0])))
+    return {"root_free": free, "health": rows}
+
+
+def disk_health(runner, dev):
+    if not shutil.which("smartctl"):
+        return "unknown (smartctl not installed)"
+    rc, out = runner(["smartctl", "-H", dev])
+    m = re.search(r"(?:overall-health self-assessment test result|SMART Health Status):\s*(\S+)", out)
+    if m:
+        return "PASSED" if m.group(1) in ("PASSED", "OK") else "FAILING (%s): back up this disk" % m.group(1)
+    if "Permission denied" in out or "Operation not permitted" in out or (rc & 2 and os.geteuid() != 0):
+        return "unknown (run with sudo to read it)"
+    return "unknown (the disk gives no health report)"
+
+
+def health(runner=run, sys_root="/sys"):
+    _rc, errs = runner(["journalctl", "-k", "-b", "-p", "err", "--no-pager", "-q", "-o", "short-monotonic"])
+    err_lines = [l for l in errs.splitlines() if l.strip() and not l.startswith(("(", "No entries", "-- No entries"))]
+    _rc, failed = runner(["systemctl", "--failed", "--no-legend", "--plain"])
+    failed_units = [l.split()[0] for l in failed.splitlines() if l.strip() and not l.startswith("(")]
+    return {"temps": temperatures(sys_root), "kernel_errors": err_lines, "failed": failed_units,
+            "disks": disks(runner)}
+
+
+# ---------- game pad ----------
+
+def bits(text, word_bits=64):
+    """Set bit numbers from a sysfs capability bitmap ('10000 0 ...', most significant word first)."""
+    out = set()
+    words = text.split()
+    for i, word in enumerate(reversed(words)):
+        v = int(word, 16)
+        b = 0
+        while v:
+            if v & 1:
+                out.add(i * word_bits + b)
+            v >>= 1
+            b += 1
+    return out
+
+
+def find_pads(sys_root="/sys", dev_root="/dev"):
+    pads = []
+    base = os.path.join(sys_root, "class", "input")
+    try:
+        names = sorted(n for n in os.listdir(base) if re.fullmatch(r"event\d+", n))
+    except OSError:
+        return pads
+    for ev in names:
+        dev = os.path.join(base, ev, "device")
+        keys = bits(read_text(os.path.join(dev, "capabilities", "key")) or "0")
+        if not any(BTN_JOYSTICK <= k < BTN_JOYSTICK + 0x20 for k in keys):
+            continue                                         # keyboards, mice, motion sensors, touchpads
+        axes = bits(read_text(os.path.join(dev, "capabilities", "abs")) or "0")
+        buttons = sorted(k for k in keys if k >= BTN_JOYSTICK)
+        pads.append({"node": os.path.join(dev_root, "input", ev), "event": ev,
+                     "name": read_text(os.path.join(dev, "name")) or "(no name)",
+                     "id": "%s:%s" % (read_text(os.path.join(dev, "id", "vendor")),
+                                      read_text(os.path.join(dev, "id", "product"))),
+                     "buttons": buttons, "axes": sorted(a for a in axes if a < 0x10 or a in (ABS_HAT0X, ABS_HAT0Y))})
+    return pads
+
+
+def button_name(code):
+    return BUTTON_NAMES.get(code, "button %#x" % code)
+
+
+def wanted(pad):
+    """Everything to press or move: names keyed by what the events will show."""
+    want = {("key", c): button_name(c) for c in pad["buttons"]}
+    for a in pad["axes"]:
+        if a in (ABS_HAT0X, ABS_HAT0Y):
+            for (axis, sign), name in HAT_NAMES.items():
+                if axis == a:
+                    want[("hat", a, sign)] = name
+        else:
+            want[("axis", a)] = AXIS_NAMES.get(a, "axis %#x" % a)
+    return want
+
+
+def absinfo(fd, axis, ioctl=None):
+    """(value, min, max) of an axis via EVIOCGABS, else None."""
+    try:
+        import fcntl
+        buf = bytearray(24)
+        (ioctl or fcntl.ioctl)(fd, 0x80184540 + axis, buf)    # _IOR('E', 0x40 + axis, struct input_absinfo)
+        v, lo, hi = struct.unpack_from("iii", buf)
+        return (v, lo, hi) if hi > lo else None
+    except (OSError, ImportError, ValueError):
+        return None
+
+
+def seen_from(events, ranges, rest=None):
+    """What a list of (type, code, value) events shows was pressed or moved."""
+    rest = rest or {}
+    seen = set()
+    for t, c, v in events:
+        if t == EV_KEY and v == 1:
+            seen.add(("key", c))
+        elif t == EV_ABS and c in (ABS_HAT0X, ABS_HAT0Y) and v:
+            seen.add(("hat", c, 1 if v > 0 else -1))
+        elif t == EV_ABS and c in ranges:
+            lo, hi = ranges[c]
+            start = rest.get(c, (lo + hi) / 2.0)
+            if abs(v - start) > 0.5 * (hi - lo) / 2.0:        # moved more than half way from where it rested
+                seen.add(("axis", c))
+    return seen
+
+
+def decode(data):
+    n = len(data) // EVENT_SIZE
+    return [struct.unpack_from(EVENT_FORMAT, data, i * EVENT_SIZE)[2:] for i in range(n)]
+
+
+def pad_check(pad, seconds=PAD_SECONDS, clock=time.monotonic):
+    import fcntl
+    want = wanted(pad)
+    try:
+        fd = os.open(pad["node"], os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as e:
+        return {"error": "could not open %s: %s (try: sudo yutu-hwcheck)" % (pad["node"], e.strerror), "want": want}
+    grabbed = True
+    try:
+        fcntl.ioctl(fd, EVIOCGRAB, 1)
+    except OSError:
+        grabbed = False
+    ranges, rest = {}, {}
+    for a in pad["axes"]:
+        if a in (ABS_HAT0X, ABS_HAT0Y):
+            continue
+        info = absinfo(fd, a)
+        v, lo, hi = info if info else (None, -32768, 32767)
+        ranges[a] = (lo, hi)
+        if v is not None:
+            rest[a] = v
+    seen, last, gone = set(), None, False
+    say("\nGame pad: %s\nPress every button once, push each stick all the way, pull each trigger "
+        "and press each d-pad direction. %d seconds at most.\n" % (pad["name"], seconds))
+    end = clock() + seconds
+    try:
+        while clock() < end and len(seen & set(want)) < len(want):
+            r, _w, _x = select.select([fd], [], [], 1.0)
+            if r:
+                try:
+                    data = os.read(fd, EVENT_SIZE * 64)
+                except BlockingIOError:
+                    data = b""
+                except OSError:
+                    gone = True
+                    break
+                new = seen_from(decode(data), ranges, rest) & set(want)
+                for k in sorted(new - seen, key=str):
+                    say("  seen: %s" % want[k])
+                seen |= new
+            left = len(want) - len(seen & set(want))
+            if left != last:
+                say("  %d left" % left)
+                last = left
+    finally:
+        if grabbed:
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 0)
+            except OSError:
+                pass
+        os.close(fd)
+    return {"want": want, "seen": seen & set(want), "grabbed": grabbed, "gone": gone}
+
+
+# ---------- the report ----------
+
+def machine_lines():
+    rows = []
+    for f in ("sys_vendor", "product_name", "board_name"):
+        v = read_text("/sys/class/dmi/id/" + f)
+        if v:
+            rows.append("%s: %s" % (f, v))
+    for line in read_text("/proc/cpuinfo").splitlines():
+        if line.startswith("model name"):
+            rows.append("processor: " + line.split(":", 1)[1].strip())
+            break
+    rows.append("kernel: " + read_text("/proc/sys/kernel/osrelease"))
+    for line in read_text("/etc/os-release").splitlines():
+        if line.startswith(("PRETTY_NAME=", "BUILD_ID=", "IMAGE_VERSION=")):
+            rows.append(line)
+    _rc, gpus = run(["sh", "-c", "lspci -nn | grep -Ei 'vga|3d|display'"])
+    rows += ["graphics: " + g for g in gpus.splitlines() if g]
+    if os.path.isdir("/run/archiso"):
+        rows.append("running from: the USB stick (live)")
+    return rows
+
+
+def summary(start, idle, pads, hl=None):
+    s = []
+    s.append("Start-up time: %s" % ("%.1f s" % start["seconds"] if start and start["seconds"] is not None
+                                    else "not measured" if not start else "unknown (see below)"))
+    if start and start.get("waiting"):
+        s.append("Start-up still waiting on: %s" % ", ".join(start["waiting"][:5]))
+    if idle:
+        s.append("Memory used at the menu: %d MB of %d MB (swap used %d MB)"
+                 % (idle["mem"]["used_mb"], idle["mem"]["total_mb"], idle["mem"]["swap_used_mb"]))
+        s.append("Processor busy while idle: %.1f %% (over %d s)" % (idle["busy"], idle["seconds"]))
+    if hl:
+        hot = hl["temps"][0] if hl["temps"] else None
+        s.append("Hottest sensor at idle: %s" % ("%.1f C (%s)" % (hot[1], hot[0]) if hot else "none readable"))
+        s.append("Kernel errors this start: %d; failed services: %s"
+                 % (len(hl["kernel_errors"]), ", ".join(hl["failed"]) or "none"))
+        dk = hl.get("disks")
+        if dk:
+            f = dk["root_free"]
+            live = " (running from the stick: space for changes, kept in memory)" if os.path.isdir("/run/archiso") else ""
+            s.append("Disk: %s%s%s" % ("%.1f GB free of %.1f GB" % f if f else "free space unknown", live,
+                     "".join("; %s %s" % (n, h) for n, h in dk["health"])))
+    if pads is None:
+        s.append("Game pad: not checked (--no-pad)")
+    elif not pads:
+        s.append("Game pad: NONE SEEN. Plug it in or pair it, then run yutu-hwcheck again.")
+    for pad, res in pads or []:
+        if "error" in res:
+            s.append("Game pad %s: %s" % (pad["name"], res["error"]))
+            continue
+        missing = [res["want"][k] for k in sorted(set(res["want"]) - res["seen"], key=str)]
+        s.append("Game pad %s: %d of %d seen%s%s" % (pad["name"], len(res["seen"]), len(res["want"]),
+                 "" if not missing else "; NOT SEEN: " + ", ".join(missing),
+                 " (the pad disconnected during the test)" if res.get("gone") else ""))
+    return s
+
+
+def build(start, idle, pads, now, hl=None):
+    out = ["Yutu hardware check, %s (%s %s)" % (now.strftime("%Y-%m-%d %H:%M"), PROG, VERSION), ""]
+    out += ["== Summary"] + summary(start, idle, pads, hl) + [""]
+    out += ["== This computer"] + machine_lines() + [""]
+    if start:
+        out += ["== Start-up", start["time"], "", "Slowest chain:", start["chain"]]
+        if start.get("waiting"):
+            out += ["", "Still starting when measured (systemctl list-jobs):"] + ["  " + u for u in start["waiting"][:15]]
+        if start.get("blame"):
+            out += ["", "Longest to start (systemd-analyze blame):"] + ["  " + l for l in start["blame"]]
+        if start["history"]:
+            out += ["", "Earlier start-ups (yutu-boottime):", start["history"]]
+        out.append("")
+    if idle:
+        out += ["== At the menu"] + idle["notes"]
+        out += ["Busiest programs while idle (% of one processor core):"]
+        out += ["  %5.1f %%  %s (pid %d)" % r for r in idle["top"]] or ["  (none measurable)"]
+        out += idle["gpu"]
+        if idle["menu_stats"]:
+            out += ["Menu stats: " + idle["menu_stats"]]
+        out.append("")
+    if hl:
+        out += ["== Health", "Temperatures at idle:"]
+        out += ["  %5.1f C  %s" % (t, n) for n, t in hl["temps"]] or ["  (no sensor readable)"]
+        out += ["Failed services: " + (", ".join(hl["failed"]) or "none")]
+        dk = hl.get("disks") or {}
+        if dk.get("root_free"):
+            out += ["Free space on /: %.1f GB of %.1f GB" % dk["root_free"]]
+        out += ["Disk health %s: %s" % r for r in dk.get("health", [])]
+        out += ["Kernel error lines this start (first 20 of %d):" % len(hl["kernel_errors"])]
+        out += ["  " + l for l in hl["kernel_errors"][:20]] or ["  (none)"]
+        out.append("")
+    if pads:
+        out.append("== Game pads")
+        for pad, res in pads:
+            out.append("%s, id %s, %s" % (pad["name"], pad["id"], pad["node"]))
+            if "error" in res:
+                out.append("  " + res["error"])
+                continue
+            for k in sorted(res["want"], key=str):
+                out.append("  %-4s %s" % ("ok" if k in res["seen"] else "--", res["want"][k]))
+            if res.get("gone"):
+                out.append("  The pad disconnected during the test (unplugged, battery or radio).")
+            if not res.get("grabbed", True):
+                out.append("  (the menu also saw these presses: the pad could not be held)")
+            if set(res["want"]) - res["seen"]:
+                out.append("  A pad can list a button it does not have; '--' on a button the pad really has is a fault.")
+        out.append("")
+    return "\n".join(out) + "\n"
+
+
+def load_report_tool(path=REPORT_TOOL):
+    """yutu-report's scrubbing and USB-stick saving. A broken or missing copy is not worth losing the check
+    over: without it the report is saved in the home folder and the serial numbers are not taken out,
+    and that is said."""
+    unscrubbed = ("serial numbers and addresses are NOT removed from this report (read it before you share it), "
+                  "and it is not copied to a USB stick.")
+    if not os.path.exists(path):
+        say("Note: %s is missing; %s" % (path, unscrubbed))
+        return None
+    try:
+        loader = importlib.machinery.SourceFileLoader("yutu_report_for_hwcheck", path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+    except Exception as e:                              # a damaged file can raise anything while it loads
+        say("Note: %s could not be loaded (%s); %s" % (path, e, unscrubbed))
+        return None
+
+
+def folder_problem(folder):
+    """Why the report could not be saved in FOLDER, checked before the minutes of measuring; None when it can.
+    A folder that does not exist yet is fine when the nearest folder above it can be written."""
+    target = os.path.abspath(folder)
+    while not os.path.exists(target):
+        target = os.path.dirname(target)
+    if not os.path.isdir(target):
+        return "%s is a file, not a folder" % target
+    if not os.access(target, os.W_OK | os.X_OK):
+        return "%s cannot be written by this user" % target
+    return None
+
+
+def scrub(text, rep):
+    if rep is None:
+        return text
+    try:
+        macs, ids = rep.known_identifiers()
+        return rep.Scrubber(macs, ids).scrub(text)
+    except Exception:                                   # never lose the check over the clean-up
+        return rep.redact(text) if hasattr(rep, "redact") else text
+
+
+def save(text, name, out_dir, rep, home):
+    data = text.encode("utf-8")
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return "folder", path
+    if rep is not None:
+        r = rep.Runner()
+        devs = rep.block_devices(r)
+        boot = rep.boot_disk(devs, r, read_text("/proc/cmdline"))
+        kind, path, _label = rep.save(data, name, devs, boot, r, home)
+        return kind, path
+    path = os.path.join(home, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return "home", path
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog=PROG, description="Check start-up time, memory and idle processor at the "
+                                 "game menu, and every button of the game pad; write one text report.")
+    ap.add_argument("--version", action="version", version="%s %s" % (PROG, VERSION))
+    ap.add_argument("--print", dest="to_stdout", action="store_true", help="show the report, save nothing")
+    ap.add_argument("--out", metavar="FOLDER", help="save the report in this folder")
+    ap.add_argument("--no-menu", action="store_true", help="do not open the game menu before measuring")
+    ap.add_argument("--no-pad", action="store_true", help="skip the game pad test")
+    ap.add_argument("--settle", type=int, default=SETTLE, help="seconds to wait before measuring (default %(default)s)")
+    ap.add_argument("--idle", type=int, default=IDLE_SECONDS, help="seconds to measure (default %(default)s)")
+    ap.add_argument("--pad-seconds", type=int, default=PAD_SECONDS, help="time for the button test (default %(default)s)")
+    args = ap.parse_args(argv)
+    if args.out and not args.to_stdout:
+        problem = folder_problem(args.out)
+        if problem:
+            print("%s: cannot save the report there: %s. Choose another --out folder." % (PROG, problem),
+                  file=sys.stderr)
+            return 2
+    now = datetime.datetime.now()
+    say("Yutu hardware check. Step 1 of 3: start-up time.")
+    start = startup()
+    say("Step 2 of 3: memory and processor at the menu.")
+    idle = idle_check(show_menu=not args.no_menu, settle=max(0, args.settle), seconds=max(1, args.idle))
+    hl = health()
+    pads = None
+    if not args.no_pad:
+        say("Step 3 of 3: game pad.")
+        if not args.no_menu and shutil.which("yutu-terrace"):
+            run(["yutu-terrace", "hide"])
+        found = find_pads()
+        pads = [(p, pad_check(p, max(5, args.pad_seconds))) for p in found]
+        try:
+            import termios
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)    # drop keys a pad helper may have typed meanwhile
+        except Exception:
+            pass
+    rep = load_report_tool()
+    text = scrub(build(start, idle, pads, now, hl), rep)
+    say("")
+    for line in summary(start, idle, pads, hl):
+        say(line)
+    if args.to_stdout:
+        say("")
+        sys.stdout.write(text)
+        return 0
+    name = "yutu-hwcheck-%s.txt" % now.strftime("%Y-%m-%d-%H%M%S")
+    try:
+        kind, path = save(text, name, args.out, rep, os.environ.get("HOME") or os.path.expanduser("~"))
+    except Exception as e:                              # the minutes of measuring are never lost to a save error
+        kind, path = None, None
+        why = e.strerror.lower() if isinstance(e, OSError) and e.strerror else str(e)
+        say("\nCould not save the report (%s). Here it is instead; copy it from the screen:\n" % why)
+        sys.stdout.write(text)
+        return 1
+    if not path:
+        say("\nCould not save the report anywhere. Here it is instead; copy it from the screen:\n")
+        sys.stdout.write(text)
+        return 1
+    where = {"stick": "on the USB stick", "stick-efi": "on the USB stick", "drive": "on the USB drive"}.get(kind, "")
+    say("\nReport saved %s:\n%s" % (where, path) if where else "\nReport saved:\n%s" % path)
+    if kind == "home" and os.path.isdir("/run/archiso"):
+        say("This copy is gone after shutdown: copy it to a USB drive first.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

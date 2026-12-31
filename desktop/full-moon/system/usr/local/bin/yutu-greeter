@@ -1,0 +1,21 @@
+#!/usr/bin/python3 -I
+"""yutu-greeter - Yutu's graphical login screen (a greetd greeter, GTK 4).
+
+Normally started by /usr/local/bin/yutu-greeter-session inside cage; greetd sets GREETD_SOCK.
+To look at it from a running desktop without logging anyone in:
+    yutu-greeter --demo        (password "demo"; nothing is started, power buttons only print)
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for lib in (os.path.join(HERE, "..", "lib", "yutu-greeter"), "/usr/local/lib/yutu-greeter"):
+    if os.path.isdir(os.path.join(lib, "yutu_greeter")):
+        sys.path.insert(0, os.path.abspath(lib))
+        break
+if os.path.isdir(os.path.join(HERE, "..", "share", "yutu-greeter")):
+    os.environ.setdefault("YUTU_GREETER_SHARE", os.path.abspath(os.path.join(HERE, "..", "share", "yutu-greeter")))
+
+from yutu_greeter.ui import main  # noqa: E402
+
+sys.exit(main())

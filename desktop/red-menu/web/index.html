@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yutu game menu</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="yutu-token" content="__YUTU_TOKEN__">
+<meta name="yutu-first" content="__YUTU_FIRST__">
+<link rel="stylesheet" href="css/menu.css">
+<link rel="stylesheet" href="css/day.css">
+<link rel="stylesheet" href="css/studio.css">
+<link rel="stylesheet" href="css/extras.css">
+<link rel="stylesheet" href="css/people.css">
+<link rel="stylesheet" href="css/care.css">
+<link rel="stylesheet" href="css/health.css">
+<link rel="stylesheet" href="css/play.css">
+<link rel="stylesheet" href="css/season.css">
+<link rel="stylesheet" href="css/access.css">
+<link rel="stylesheet" href="css/pad.css">
+<link rel="stylesheet" href="css/find.css">
+<link rel="stylesheet" href="css/frost.css">
+</head>
+<body class="input-keys">
+<canvas id="backdrop" aria-hidden="true"></canvas>
+<div id="mist" aria-hidden="true"></div>
+<div id="wash" aria-hidden="true"></div>
+<div id="moon" aria-hidden="true"></div>
+
+<main id="frame">
+  <header id="status">
+    <div class="left">
+      <button id="seal" type="button" aria-label="Menu" title="Menu"><span>玉</span><span>兔</span></button>
+      <span id="testnote" hidden></span>
+    </div>
+    <div class="right" id="statusright" role="button" tabindex="-1" aria-label="Quick settings"></div>
+  </header>
+
+  <div id="titleblock" aria-live="polite">
+    <h1 id="title"></h1>
+    <p id="info"></p>
+  </div>
+
+  <section id="stage" aria-label="Channels"></section>
+  <button type="button" id="page-l" class="pager" aria-label="Earlier page"></button>
+  <button type="button" id="page-r" class="pager" aria-label="Next page"></button>
+  <div id="dots" aria-hidden="true"></div>
+
+  <nav id="bar">
+    <button type="button" id="b-menu" class="round">Menu<span class="zh" lang="zh-Hans">菜单</span></button>
+    <button type="button" id="b-mode" class="round">Office<span class="zh" lang="zh-Hans">办公</span></button>
+    <button type="button" id="b-style" class="round">Style<span class="zh" lang="zh-Hans">外观</span></button>
+    <button type="button" id="b-search" class="round">Search<span class="zh" lang="zh-Hans">搜索</span></button>
+  </nav>
+  <div id="guide">
+    <div class="bubble"><p></p><div class="asks"></div></div>
+    <button type="button" class="who" aria-label="Ask Askaroo"><img alt="Askaroo" src="art/askaroo.png" draggable="false"></button>
+  </div>
+
+  <div id="pad" aria-label="Arrows">
+    <button type="button" data-act="up" class="up" aria-label="Up"></button>
+    <button type="button" data-act="left" class="left" aria-label="Left"></button>
+    <button type="button" data-act="ok" class="ok" aria-label="Open"></button>
+    <button type="button" data-act="right" class="right" aria-label="Right"></button>
+    <button type="button" data-act="down" class="down" aria-label="Down"></button>
+  </div>
+
+  <footer id="hints"></footer>
+</main>
+
+<div id="desktop" hidden></div>
+<div id="layers"></div>
+
+<script src="js/data.js"></script>
+<script src="js/layout.js"></script>
+<script src="js/backdrop.js"></script>
+<script src="js/sound.js"></script>
+<script src="js/art.js"></script>
+<script src="js/guide.js"></script>
+<script src="js/api.js"></script>
+<script src="js/gestures.js"></script>
+<script src="js/hand-extras.js"></script>
+<script src="js/face-extras.js"></script>
+<script src="js/track-model.js"></script>
+<script src="js/track.js"></script>
+<script src="js/skeleton.js"></script>
+<script src="js/learn.js"></script>
+<script src="js/face.js"></script>
+<script src="js/kristal.js"></script>
+<script src="js/senses.js"></script>
+<script src="js/backs.js"></script>
+<script src="js/trim.js"></script>
+<script src="js/studio.js"></script>
+  <script src="js/more.js"></script>
+<script src="js/intro.js"></script>
+<script src="js/extras.js"></script>
+<script src="js/lock.js"></script>
+<script src="js/people.js"></script>
+<script src="js/padtest.js"></script>
+<script src="js/sleeptimer.js"></script>
+<script src="js/folders.js"></script>
+<script src="js/care.js"></script>
+<script src="js/health.js"></script>
+<script src="js/mooncal.js"></script>
+<script src="js/playtime.js"></script>
+<script src="js/resume.js"></script>
+<script src="js/shots.js"></script>
+<script src="js/saver.js"></script>
+<script src="js/teaload.js"></script>
+<script src="js/seasons.js"></script>
+<script src="js/saves.js"></script>
+<script src="js/stick.js"></script>
+<script src="js/access.js"></script>
+<script src="js/notes.js"></script>
+<script src="js/shelf.js"></script>
+<script src="js/finder.js"></script>
+<script src="js/menu.js"></script>
+<script src="js/office.js"></script>
+<script src="js/gl.js"></script>
+<script src="js/cockpit.js"></script>
+<script src="js/deco.js"></script>
+</body>
+</html>

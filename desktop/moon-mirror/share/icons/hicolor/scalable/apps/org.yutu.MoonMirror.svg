@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Moon Mirror (Yutu): an original icon, a round hand mirror whose glass shows a crescent moon. -->
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d2b4f"/>
+      <stop offset="1" stop-color="#0b1226"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9c46a"/>
+      <stop offset="1" stop-color="#b8862b"/>
+    </linearGradient>
+    <mask id="crescent">
+      <circle cx="60" cy="56" r="25" fill="#fff"/>
+      <circle cx="72" cy="47" r="22" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="56" y="88" width="16" height="34" rx="7" fill="url(#rim)"/>
+  <circle cx="64" cy="54" r="46" fill="url(#rim)"/>
+  <circle cx="64" cy="54" r="39" fill="url(#glass)"/>
+  <circle cx="45" cy="30" r="1.8" fill="#f4f1de" opacity=".8"/>
+  <circle cx="86" cy="76" r="1.4" fill="#f4f1de" opacity=".7"/>
+  <circle cx="90" cy="34" r="1.2" fill="#f4f1de" opacity=".6"/>
+  <circle cx="60" cy="56" r="25" fill="#f4f1de" mask="url(#crescent)"/>
+  <path d="M38 34c6-8 14-12 22-13" stroke="#ffffff" stroke-width="3" stroke-linecap="round" fill="none" opacity=".25"/>
+</svg>

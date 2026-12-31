@@ -1,0 +1,43 @@
+[Unit]
+Description=Yutu game menu
+Documentation=file:///usr/local/bin/yutu-terrace
+PartOf=graphical-session.target
+# The udev rule for game pads may ask for this service before the desktop has given the user manager its display.
+# Then the start is skipped, which is not a failure and does not run OnFailure. A pad that is plugged in at login is
+# picked up by Moon Mirror's session start.
+ConditionEnvironment=WAYLAND_DISPLAY
+# Three crashes within a minute end in the desktop: the fallback brings it up with one plain notice and leaves the
+# saved home alone. systemd counts starts, not crashes: a fresh menu gets no start after its third crash, one that had
+# run for long none after its fourth (its own start no longer counts). 90 s = that minute and the pauses between starts;
+# with 60 s a menu that lives 20 s each time would crash for ever. Uneven crashes (5, 5 and 90 s apart, again and again)
+# stay under this limit too; the menu is then back after each one.
+StartLimitIntervalSec=90
+StartLimitBurst=3
+OnFailure=yutu-terrace-fallback.service
+
+[Service]
+# Ready (sd_notify) as the very first thing: the service binds its socket and says READY before it reads any toolkit
+# library (moonterrace/app.py main), so a key press and the login never wait for the toolkit to load.
+# No After=/Wants=/Requires= on purpose: nothing slow (portals, graphical-session.target, network) may hold it back.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/bin/yutu-terrace daemon
+SyslogIdentifier=yutu-terrace
+# In desktop mode it ends by itself (exit code 0) when it was not used for 5 minutes and no pad is connected.
+Restart=on-failure
+RestartSec=2
+# Straight to the next start. Without this every crash runs OnFailure, and the first one already ends in the desktop.
+RestartMode=direct
+# Room for a slow first start, as for the dock and quick settings.
+TimeoutStartSec=180
+# It unmaps and ends within 1 s of the stop signal. A menu that hangs must not cover the screen for the default
+# 90 s; Moon Mirror's switch does not wait even this long and kills it after 1 s.
+TimeoutStopSec=5
+# The toolkit's GL drawing. Its newer Vulkan drawing is reported to wake the strong graphics card of a hybrid laptop
+# when an app starts, and the menu must leave that card asleep. Sources and what is not checked yet:
+# docs/HOME-AND-DESKTOP-DESIGN.md, sections 6.1 and 14. Its name was "ngl" in older toolkits; 4.24 warns about that.
+Environment=GSK_RENDERER=gl
+# Games and apps are started by the window manager, never by this service, so a restart closes none of them and
+# their memory does not count here. The limits only guard against a leak.
+MemoryHigh=300M
+MemoryMax=400M

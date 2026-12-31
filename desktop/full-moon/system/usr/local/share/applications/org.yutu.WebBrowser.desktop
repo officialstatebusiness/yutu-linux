@@ -1,0 +1,16 @@
+[Desktop Entry]
+# Yutu's own entry for the web: our icon and a plain name in the dock and the grid. It opens the person's default
+# browser (`yutu-dock web`, which reads the default from mimeapps.list and hands any links to it). It lists no
+# MimeType on purpose, so it can never become the default for links itself. The default browser's own entry is
+# folded into this one by the dock (yutudock/apps.py, fold_browser): one browser button, not two.
+Type=Application
+Name=Web browser
+GenericName=Web browser
+Comment=Open web pages in your default browser
+Exec=yutu-dock web %U
+TryExec=yutu-dock
+Icon=org.yutu.WebBrowser
+Terminal=false
+StartupNotify=false
+Categories=Network;
+Keywords=web;internet;browser;page;site;

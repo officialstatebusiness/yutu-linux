@@ -1,0 +1,173 @@
+// Yutu OS - Full Moon top bar (waybar 0.16). Slim: the apps live in the dock along the bottom (yutu-dock).
+// This file is the plain fallback and the reference for Moon Mirror, which writes its own copy for the chosen
+// look (desktop/moon-mirror render.py); both use the same click commands.
+//
+// Every everyday setting is one click away, no terminal:
+//   玉兔 seal: all apps (the app grid)        moons: workspaces 1-9 (Super + 1..9)      clock: notifications
+//   sliders: the quick settings panel (volume, Do not disturb, dark style, game mode, lock)
+//   Bluetooth, Wi-Fi, sound, brightness, battery and power mode: that panel at the section of the icon
+//   bell: the notification list; it is crossed out while Do not disturb is on
+//   ⏻: shut down, restart, sleep, lock, log out (the panel's session section)
+//   keyboard / input method: its own icon in the tray (English and Pinyin; Super + Space switches)
+// yutu-bar-open logs each click (journalctl -t yutu-bar) and shows a note if the panel cannot open.
+{
+    "name": "yutu-bar",
+    "layer": "top",
+    "position": "top",
+    "height": 32,
+    "spacing": 4,
+    "margin-top": 6,
+    "margin-left": 10,
+    "margin-right": 10,
+
+    "modules-left": ["custom/yutu", "hyprland/workspaces"],
+    "modules-center": ["clock"],
+    // The tray, the power mode and the bell come in last, so they stand at the left edge of this side, where growing
+    // moves nothing that is already there.
+    "modules-right": ["tray", "power-profiles-daemon", "custom/notifications", "bluetooth", "network", "pulseaudio",
+                      "backlight", "battery", "custom/quick", "custom/power"],
+
+    // The seal: one click opens every app as big icons with a search field.
+    "custom/yutu": {
+        "format": "玉兔",
+        "tooltip-format": "All apps (Super + D). Right-click for Appearance",
+        "on-click": "yutu-dock grid",
+        "on-click-right": "moonmirror"
+    },
+
+    // One moon-phase glyph per workspace; the name is in the tooltip.
+    "hyprland/workspaces": {
+        "format": "{icon}",
+        "on-click": "activate",
+        "all-outputs": false,
+        "format-icons": {
+            "1": "🌑", "2": "🌒", "3": "🌓", "4": "🌔", "5": "🌕",
+            "6": "🌖", "7": "🌗", "8": "🌘", "9": "🥮",
+            "default": "○"
+        },
+        "tooltip": true,
+        "tooltips": {
+            "1": "Workspace 1 (New Moon)", "2": "Workspace 2 (Crescent)", "3": "Workspace 3 (First Quarter)",
+            "4": "Workspace 4 (Waxing Gibbous)", "5": "Workspace 5 (Full Moon)", "6": "Workspace 6 (Waning Gibbous)",
+            "7": "Workspace 7 (Last Quarter)", "8": "Workspace 8 (Old Crescent)", "9": "Workspace 9 (Mid-Autumn)",
+            "default": "Workspace {name}"
+        },
+        "persistent-workspaces": { "*": 9 }
+    },
+
+    // Time (24 h, like the lock screen and the login); the date and the month are in the tooltip. A click opens
+    // the notification list (the panel shows the full date at its top).
+    "clock": {
+        "format": "{:%H:%M}",
+        "tooltip-format": "<big>{:%A %d %B %Y}</big>\n<tt>{calendar}</tt>",
+        "calendar": {
+            "mode": "month",
+            "format": { "today": "<span color='#2B6FAB'><b>{}</b></span>" }
+        },
+        "on-click": "yutu-bar-open notifications"
+    },
+
+    // The bar shows only the first character of the icon, the moon; the hover text shows the words behind it
+    // (Quiet, Balanced, Full speed, as in the quick settings panel) instead of the power daemon's raw profile name.
+    "power-profiles-daemon": {
+        "format": "{icon:.1}",
+        "tooltip-format": "<span size='1'>{icon}Click to change</span>",
+        "tooltip": true,
+        "format-icons": {
+            "default": "◑</span>Power mode. <span>",
+            "power-saver": "◔</span>Power mode: Quiet. <span>",
+            "balanced": "◑</span>Power mode: Balanced. <span>",
+            "performance": "◕</span>Power mode: Full speed. <span>"
+        },
+        "on-click": "yutu-bar-open power"
+    },
+
+    "bluetooth": {
+        "format": "ᛒ",
+        "format-disabled": "ᛒ",
+        "format-off": "ᛒ",
+        "format-connected": "ᛒ {num_connections}",
+        "format-no-controller": "ᛒ",
+        "tooltip-format": "Bluetooth",
+        "tooltip-format-on": "Bluetooth is on. Nothing connected",
+        "tooltip-format-off": "Bluetooth is off. Click for Bluetooth settings",
+        "tooltip-format-disabled": "Bluetooth is switched off (airplane mode). Click for Bluetooth settings",
+        "tooltip-format-no-controller": "Bluetooth is not available. Click to see why",
+        "tooltip-format-connected": "Bluetooth: {device_alias}",
+        "tooltip-format-connected-battery": "Bluetooth: {device_alias}, battery {device_battery_percentage}%",
+        "on-click": "yutu-bar-open bluetooth"
+    },
+
+    "network": {
+        "format-wifi": "{icon}",
+        "format-icons": ["▂", "▂▄", "▂▄▆", "▂▄▆█"],
+        "format-ethernet": "⇄",
+        "format-linked": "⇄",
+        "format-disconnected": "○",
+        "format-disabled": "○",
+        "tooltip-format": "Network",
+        "tooltip-format-wifi": "Wi-Fi: {essid}, signal {signalStrength}%",
+        "tooltip-format-ethernet": "Network cable plugged in",
+        "tooltip-format-linked": "Cable plugged in, not connected yet",
+        "tooltip-format-disconnected": "Not connected. Click to choose a network",
+        "tooltip-format-disabled": "Wi-Fi is off. Click for Wi-Fi settings",
+        "on-click": "yutu-bar-open wifi"
+    },
+
+    "pulseaudio": {
+        "format": "♪ {volume}%",
+        "format-muted": "♪ off",
+        "tooltip-format": "Sound {volume}%, {desc}. Click for sound settings, right-click to mute",
+        "on-click": "yutu-bar-open sound",
+        "on-click-right": "yutu-quick osd volume mute 2>/dev/null || wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "on-scroll-up": "yutu-quick osd volume up 2>/dev/null || wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+",
+        "on-scroll-down": "yutu-quick osd volume down 2>/dev/null || wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
+    },
+
+    // Shown only on machines with a screen backlight (laptops).
+    "backlight": {
+        "format": "☼",
+        "tooltip-format": "Brightness {percent}%. Click for display settings",
+        "on-click": "yutu-bar-open display",
+        "on-scroll-up": "yutu-quick osd brightness up 2>/dev/null || brightnessctl -e4 -n2 set 5%+",
+        "on-scroll-down": "yutu-quick osd brightness down 2>/dev/null || brightnessctl -e4 -n2 set 5%-"
+    },
+
+    "battery": {
+        "format": "▮ {capacity}%",
+        "format-charging": "↯ {capacity}%",
+        "format-plugged": "↯ {capacity}%",
+        "tooltip-format": "Battery {capacity}%, {timeTo}. Click for power settings",
+        "states": { "warning": 25, "critical": 10 },
+        "on-click": "yutu-bar-open power"
+    },
+
+    // The bell reads Do not disturb once at the start and again when the quick settings panel says it changed (signal
+    // 10): no polling.
+    "custom/notifications": {
+        "exec": "case \"$(timeout 2 makoctl mode 2>/dev/null)\" in *do-not-disturb*) printf '%s\\n' '{\"text\": \"󰂛\", \"tooltip\": \"Notifications. Do not disturb is on\"}';; *) printf '%s\\n' '{\"text\": \"󰂚\", \"tooltip\": \"Notifications\"}';; esac",
+        "return-type": "json",
+        "signal": 10,
+        "interval": "once",
+        "tooltip": true,
+        "on-click": "yutu-bar-open notifications"
+    },
+
+    "custom/quick": {
+        "format": "󰘮",
+        "tooltip-format": "Quick settings",
+        "on-click": "yutu-bar-open"
+    },
+
+    "custom/power": {
+        "format": "⏻",
+        "tooltip-format": "Shut down, restart, log out or lock",
+        "on-click": "yutu-bar-open session"
+    },
+
+    // Askaroo's status icon and the keyboard / input-method icon live here (each opens its own menu).
+    // Game mode hides the bar with SIGUSR1 and shows it again on exit.
+    "tray": {
+        "spacing": 8
+    }
+}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+# Yutu menu override (tea/applications, installed to /usr/local/share/applications, which comes before
+# /usr/share on XDG_DATA_DIRS, so this file replaces the package's entry of the same name).
+# Hidden: a developer viewer for keyboard layout files (it comes with the input-method package); not for everyday use.
+Type=Application
+Name=Keyboard layout viewer
+Exec=kbd-layout-viewer5
+NoDisplay=true

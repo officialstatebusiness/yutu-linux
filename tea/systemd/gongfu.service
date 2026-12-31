@@ -1,0 +1,36 @@
+# Yutu OS - Gongfu hardware tuner.
+# Runs on every boot (a portable Yutu drive can move between PCs).
+# Dry run unless /etc/yutu/gongfu.conf says mode = apply; then it applies the
+# runtime and /etc settings on recognised x86-64 hardware. It never changes
+# boot parameters at boot. What it did: journalctl -u gongfu
+# Help: gongfu --help, and docs/VRAM-AND-PERFORMANCE.md in the Yutu source.
+
+[Unit]
+Description=Yutu Gongfu hardware tuner (dry run unless /etc/yutu/gongfu.conf says mode = apply)
+# Not After=power-profiles-daemon.service: that daemon's own unit is After=multi-user.target, and this unit is
+# part of multi-user.target, so the two made a start-up loop and systemd dropped gongfu at every boot (VM, 25 Dec
+# 2026: "Job gongfu.service/start deleted to break ordering cycle"). The moon phase is set by gongfu-phase.service.
+After=local-fs.target systemd-modules-load.service systemd-udev-trigger.service systemd-sysctl.service
+Before=display-manager.service greetd.service
+ConditionPathExists=/proc/cpuinfo
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gongfu --boot
+TimeoutStartSec=30
+# Gongfu only needs sysfs, procfs, /etc and /var/lib/yutu.
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+# /sys and /proc stay writable under ProtectSystem=strict; /var/lib/yutu comes
+# from StateDirectory. /boot stays read-only here on purpose.
+StateDirectory=yutu
+ReadWritePaths=/etc
+# Never fail the boot because of the tuner.
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# yutu-moon-gate - Yutu's big-screen game session: the game store app's controller interface inside gamescope, with
+# nothing else running (no bar, no wallpaper, no effects). Pick "Moon Gate" at the login screen (F3 in
+# tuigreet); log out from its power menu to get back to the login screen.
+#
+# Settings (optional) in ~/.config/yutu/moon-gate.conf, shell syntax:
+#   GATE_WIDTH=1920 GATE_HEIGHT=1080 GATE_REFRESH=60   output size and refresh (default: the screen's own)
+#   GATE_EXTRA="--adaptive-sync"                       more gamescope options
+set -u
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/yutu/moon-gate.conf"
+GATE_WIDTH="" GATE_HEIGHT="" GATE_REFRESH="" GATE_EXTRA=""
+# shellcheck source=/dev/null
+[[ -f "$conf" ]] && . "$conf"
+
+if ! command -v gamescope >/dev/null || ! command -v steam >/dev/null; then
+    echo "yutu-moon-gate: needs the gamescope and steam packages" >&2
+    sleep 5
+    exit 1
+fi
+
+args=(-e -f)
+[[ -n "$GATE_WIDTH" && -n "$GATE_HEIGHT" ]] && args+=(-W "$GATE_WIDTH" -H "$GATE_HEIGHT")
+[[ -n "$GATE_REFRESH" ]] && args+=(-r "$GATE_REFRESH")
+# shellcheck disable=SC2206
+[[ -n "$GATE_EXTRA" ]] && args+=($GATE_EXTRA)
+
+# True unless the machine runs on its own battery. A desktop has no system battery; a wireless game pad
+# or mouse shows up in power_supply too (scope "Device"), so those are skipped, as yutu-idle does.
+# YUTU_SYSFS (default /sys) is only for desktop/full-moon/tests/test_moon_gate.py.
+on_mains() {
+    local dev type scope online battery=0
+    for dev in "${YUTU_SYSFS:-/sys}"/class/power_supply/*; do
+        [[ -d "$dev" ]] || continue
+        type="" scope="" online=""
+        [[ -r "$dev/type" ]] && read -r type <"$dev/type"
+        [[ -r "$dev/scope" ]] && read -r scope <"$dev/scope"
+        [[ "$scope" == Device ]] && continue
+        case "$type" in
+            Battery) battery=1 ;;
+            Mains | USB*)
+                [[ -r "$dev/online" ]] && read -r online <"$dev/online"
+                [[ "$online" == 1 ]] && return 0
+                ;;
+        esac
+    done
+    ((battery == 0))
+}
+
+# Power: Gibbous while the session runs (on mains), back to the old phase after.
+old_phase=""
+if command -v powerprofilesctl >/dev/null; then
+    old_phase="$(powerprofilesctl get 2>/dev/null || true)"
+    if on_mains; then
+        powerprofilesctl set performance 2>/dev/null || true
+    fi
+fi
+
+# Two graphics chips with NVIDIA: draw games on the NVIDIA card. gamescope picks the Vulkan device by
+# vendor:device id; nvidia-prime's variables make the store's games use it too.
+if [[ -e /usr/bin/prime-run ]] && grep -qs 0x10de /sys/class/drm/card*/device/vendor; then
+    nv="$(for d in /sys/class/drm/card*/device; do
+            [[ "$(cat "$d/vendor")" == 0x10de ]] && printf '%s:%s\n' "$(sed 's/0x//' "$d/vendor")" "$(sed 's/0x//' "$d/device")"
+          done | head -n1)"
+    [[ -n "$nv" ]] && args+=(--prefer-vk-device "$nv")
+    export __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia
+fi
+
+command -v gamemoderun >/dev/null && launcher=(gamemoderun) || launcher=()
+gamescope "${args[@]}" -- "${launcher[@]}" steam -gamepadui
+status=$?
+[[ -n "$old_phase" ]] && powerprofilesctl set "$old_phase" 2>/dev/null || true
+exit $status

@@ -1,0 +1,3 @@
+# Scripts the shellcheck pass skips. One path per line, from the repository root.
+# zsh script: shellcheck does not support zsh.
+vm/add-yutu-reports-part.sh

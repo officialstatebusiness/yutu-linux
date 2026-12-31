@@ -1,0 +1,29 @@
+.TH "YUTU-INPUT-THEME" "1" "2026-12-26" "Yutu" "Yutu manual"
+.SH NAME
+yutu\-input\-theme \- colour the Chinese input window like the current look
+.SH "SYNOPSIS"
+.RS 4
+.nf
+yutu\-input\-theme [\-\-reload | \-\-print]
+.fi
+.RE
+.SH "DESCRIPTION"
+Draws the candidate window of the Chinese input method in the colours, font and corner radius of the current look, from what Moon Mirror already writes for other apps. Only files that changed are written. Runs once at login and when Moon Mirror changes the look. The font lines are left alone once you choose fonts yourself in the input method's settings.
+.SH "OPTIONS"
+.TP
+\fB\-\-reload\fR
+write the theme, then ask a running input method to reload it.
+.TP
+\fB\-\-print\fR
+show the colours it would use, write nothing.
+.TP
+\fB\-\-help\fR
+show the help.
+.SH "FILES"
+.RS 4
+.nf
+~/.config/gtk\-4.0/gtk.css                read: colours
+~/.local/share/fcitx5/themes/yutu/      written: the theme
+~/.config/fcitx5/conf/classicui.conf    written: the font lines only
+.fi
+.RE

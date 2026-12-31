@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3840 2160" width="3840" height="2160">
+<!-- Lacquer Lattice: red lacquer wall, a round moon gate filled with a gold window lattice, a gold
+     key-pattern border and a seal stamp. Original Yutu art drawn by code; no fonts, no outside images. -->
+<defs>
+<radialGradient id="lac" cx="62%" cy="45%" r="80%"><stop offset="0" stop-color="#7A1418"/>
+<stop offset=".6" stop-color="#561014"/><stop offset="1" stop-color="#2E0709"/></radialGradient>
+<radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#F2C46B" stop-opacity=".22"/>
+<stop offset="1" stop-color="#F2C46B" stop-opacity="0"/></radialGradient>
+<pattern id="lat" width="170" height="170" patternUnits="userSpaceOnUse">
+<g fill="none" stroke="#C9A24A" stroke-width="9" stroke-linecap="square">
+<rect x="0" y="0" width="170" height="170"/>
+<path d="M85 22 L148 85 L85 148 L22 85 Z"/>
+<path d="M85 0 V22 M85 148 V170 M0 85 H22 M148 85 H170"/>
+<rect x="75" y="75" width="20" height="20"/>
+</g></pattern>
+<pattern id="fret" width="80" height="80" patternUnits="userSpaceOnUse">
+<path d="M6 74 V6 H74 V58 H22 V22 H58 V42 H38" fill="none" stroke="#C9A24A" stroke-width="6"/>
+</pattern>
+<clipPath id="gate"><circle cx="2480" cy="1030" r="700"/></clipPath>
+</defs>
+<rect width="100%" height="100%" fill="url(#lac)"/>
+<g stroke="#000" stroke-opacity=".06" stroke-width="3">
+<path d="M404 859 h1483"/>
+<path d="M1833 1351 h1236"/>
+<path d="M2509 1841 h563"/>
+<path d="M119 2142 h569"/>
+<path d="M1339 374 h1204"/>
+<path d="M295 301 h957"/>
+<path d="M-144 1860 h1483"/>
+<path d="M3327 535 h663"/>
+<path d="M3788 1987 h1571"/>
+<path d="M3637 1399 h1341"/>
+<path d="M1710 54 h854"/>
+<path d="M1725 832 h989"/>
+<path d="M188 826 h914"/>
+<path d="M3215 672 h425"/>
+<path d="M1949 287 h502"/>
+<path d="M2599 617 h1571"/>
+<path d="M-295 789 h958"/>
+<path d="M988 775 h1148"/>
+<path d="M1071 840 h1225"/>
+<path d="M2022 1122 h803"/>
+<path d="M2270 1027 h1552"/>
+<path d="M3529 1727 h1386"/>
+<path d="M966 74 h689"/>
+<path d="M2864 972 h1249"/>
+<path d="M-176 175 h772"/>
+<path d="M1971 68 h640"/>
+<path d="M2409 2132 h1297"/>
+<path d="M1603 942 h563"/>
+<path d="M3720 831 h1554"/>
+<path d="M2479 1583 h563"/>
+<path d="M3390 2144 h760"/>
+<path d="M796 1328 h1465"/>
+<path d="M3331 608 h1499"/>
+<path d="M2753 410 h451"/>
+<path d="M446 704 h868"/>
+<path d="M368 1307 h1035"/>
+<path d="M2526 862 h1239"/>
+<path d="M3274 533 h442"/>
+<path d="M1152 1986 h777"/>
+<path d="M1127 1904 h931"/>
+<path d="M1305 1487 h1371"/>
+<path d="M1272 720 h773"/>
+<path d="M381 806 h762"/>
+<path d="M3720 701 h1282"/>
+<path d="M3339 1669 h647"/>
+<path d="M142 1786 h622"/>
+<path d="M2724 205 h940"/>
+<path d="M474 1462 h1590"/>
+<path d="M163 977 h1171"/>
+<path d="M2929 442 h596"/>
+<path d="M2700 655 h1214"/>
+<path d="M81 1133 h605"/>
+<path d="M1030 1979 h1063"/>
+<path d="M669 1500 h762"/>
+<path d="M3217 1893 h864"/>
+<path d="M-381 905 h1033"/>
+<path d="M3812 1671 h874"/>
+<path d="M3104 1432 h1341"/>
+<path d="M475 682 h1348"/>
+<path d="M2763 901 h1279"/>
+<path d="M1418 953 h667"/>
+<path d="M2812 896 h1386"/>
+<path d="M849 519 h1371"/>
+<path d="M797 1918 h792"/>
+<path d="M356 1770 h1379"/>
+<path d="M506 995 h779"/>
+<path d="M1180 668 h659"/>
+<path d="M366 1532 h426"/>
+<path d="M1440 519 h1517"/>
+<path d="M2894 51 h760"/>
+<path d="M1873 636 h1593"/>
+<path d="M3233 50 h628"/>
+<path d="M1045 27 h1590"/>
+<path d="M1918 1045 h1344"/>
+<path d="M1051 633 h927"/>
+<path d="M3466 1256 h1377"/>
+<path d="M2601 1154 h1195"/>
+<path d="M-47 586 h1165"/>
+<path d="M1979 94 h554"/>
+<path d="M1389 1123 h1488"/>
+<path d="M308 787 h991"/>
+<path d="M2851 1469 h663"/>
+<path d="M2350 1817 h430"/>
+<path d="M3152 1062 h824"/>
+<path d="M501 155 h598"/>
+<path d="M2141 1475 h1524"/>
+<path d="M60 803 h492"/>
+<path d="M3538 1354 h693"/>
+<path d="M1495 1413 h1469"/>
+<path d="M2009 2120 h1185"/>
+<path d="M3600 1002 h469"/>
+<path d="M1599 249 h1215"/>
+<path d="M171 1877 h1572"/>
+<path d="M3027 1829 h700"/>
+<path d="M3102 583 h1578"/>
+<path d="M2327 1703 h1294"/>
+<path d="M3097 357 h840"/>
+<path d="M2239 1016 h797"/>
+<path d="M1411 1957 h995"/>
+<path d="M2188 1105 h1215"/>
+<path d="M2705 834 h408"/>
+<path d="M305 1139 h1310"/>
+<path d="M1678 691 h659"/>
+<path d="M1389 1618 h1509"/>
+<path d="M1681 1529 h455"/>
+<path d="M2222 1274 h595"/>
+<path d="M2042 1504 h871"/>
+<path d="M280 567 h1115"/>
+<path d="M-180 640 h576"/>
+<path d="M1280 518 h758"/>
+<path d="M3534 393 h1185"/>
+<path d="M3404 1811 h1532"/>
+<path d="M2996 781 h670"/>
+<path d="M-324 2087 h1133"/>
+<path d="M2273 1379 h1583"/>
+<path d="M394 736 h535"/>
+<path d="M2143 20 h810"/>
+<path d="M-281 1890 h897"/>
+<path d="M1773 133 h626"/>
+<path d="M-92 1441 h1077"/>
+<path d="M2162 1257 h821"/>
+<path d="M3641 1717 h612"/>
+<path d="M1883 57 h599"/>
+<path d="M667 19 h497"/>
+<path d="M3433 52 h1268"/>
+<path d="M32 1712 h1501"/>
+<path d="M2154 1517 h1532"/>
+<path d="M3495 244 h593"/>
+<path d="M3422 1546 h1458"/>
+<path d="M3542 1185 h1291"/>
+<path d="M3695 196 h1579"/>
+<path d="M3063 888 h1276"/>
+<path d="M2265 1504 h1506"/>
+<path d="M2564 608 h1256"/>
+<path d="M640 144 h834"/>
+<path d="M2305 1803 h723"/>
+<path d="M-212 1978 h1548"/>
+<path d="M1525 1153 h543"/>
+<path d="M2041 695 h994"/>
+<path d="M2955 3 h412"/>
+</g>
+<circle cx="2480" cy="1030" r="700" fill="#1C0506"/>
+<circle cx="2480" cy="1030" r="700" fill="url(#glow)"/>
+<g clip-path="url(#gate)"><rect x="1700" y="250" width="1560" height="1560" fill="url(#lat)" opacity=".92"/></g>
+<circle cx="2480" cy="1030" r="700" fill="none" stroke="#C9A24A" stroke-width="22"/>
+<circle cx="2480" cy="1030" r="742" fill="none" stroke="#C9A24A" stroke-width="6" stroke-opacity=".7"/>
+<rect x="0" y="60" width="3840" height="80" fill="url(#fret)" opacity=".75"/>
+<rect x="0" y="2020" width="3840" height="80" fill="url(#fret)" opacity=".75"/>
+<path d="M0 46 H3840 M0 154 H3840 M0 2006 H3840 M0 2114 H3840" stroke="#C9A24A" stroke-width="4" opacity=".7"/>
+<g transform="translate(300 1640)">
+<rect x="0" y="0" width="200" height="200" rx="14" fill="#C8372D"/>
+<rect x="28" y="12" width="11" height="43" fill="#F6DFA8" opacity=".85"/>
+<rect x="95" y="12" width="11" height="43" fill="#F6DFA8" opacity=".85"/>
+<rect x="145" y="28" width="43" height="11" fill="#F6DFA8" opacity=".85"/>
+<rect x="28" y="79" width="11" height="43" fill="#F6DFA8" opacity=".85"/>
+<rect x="79" y="95" width="43" height="11" fill="#F6DFA8" opacity=".85"/>
+<rect x="161" y="79" width="11" height="43" fill="#F6DFA8" opacity=".85"/>
+<rect x="28" y="145" width="11" height="43" fill="#F6DFA8" opacity=".85"/>
+<rect x="95" y="145" width="11" height="43" fill="#F6DFA8" opacity=".85"/>
+<rect x="145" y="161" width="43" height="11" fill="#F6DFA8" opacity=".85"/>
+<rect x="16" y="16" width="167" height="167" fill="none" stroke="#F6DFA8" stroke-width="5" opacity=".7"/>
+</g>
+</svg>

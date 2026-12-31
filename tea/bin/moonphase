@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# moonphase - pick the Yutu power profile by moon phase.
+#
+#   Crescent  = power saver   (quiet, long battery)
+#   Half Moon = balanced      (the everyday default)
+#   Gibbous   = performance   (games, builds)
+#
+# Uses power-profiles-daemon (powerprofilesctl). No root needed on a normal
+# desktop session; the daemon decides who may switch.
+
+set -euo pipefail
+
+readonly PROG="moonphase"
+
+if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" ]]; then
+    C_RESET=$'\e[0m' C_BOLD=$'\e[1m' C_BLUE=$'\e[38;2;110;155;209m'
+    C_JADE=$'\e[38;2;95;163;126m' C_AMBER=$'\e[38;2;168;101;42m' C_RED=$'\e[38;2;178;58;51m'
+    C_SILVER=$'\e[38;2;201;206;214m'
+else
+    C_RESET="" C_BOLD="" C_BLUE="" C_JADE="" C_AMBER="" C_RED="" C_SILVER=""
+fi
+
+die() { printf '%s%s:%s %s\n' "$C_RED" "$PROG" "$C_RESET" "$*" >&2; exit 1; }
+
+usage() {
+    cat <<EOF
+${C_BOLD}moonphase${C_RESET} - choose a power profile by moon phase
+
+Usage:
+  moonphase                 Show the current phase
+  moonphase crescent        Power saver
+  moonphase half            Balanced ("half moon" and "half-moon" also work)
+  moonphase gibbous         Performance (only on hardware that supports it)
+  moonphase list            Show all phases and which ones this machine has
+  moonphase --help
+EOF
+}
+
+profile_for() {
+    local p
+    p="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d ' _-')"
+    case "$p" in
+        crescent|powersaver|saver|low)       printf 'power-saver' ;;
+        half|halfmoon|balanced|normal)       printf 'balanced' ;;
+        gibbous|performance|perf|high)       printf 'performance' ;;
+        *) return 1 ;;
+    esac
+}
+
+phase_for() {
+    case "$1" in
+        power-saver) printf '%sCrescent%s (power saver)' "$C_JADE" "$C_RESET" ;;
+        balanced)    printf '%sHalf Moon%s (balanced)' "$C_BLUE" "$C_RESET" ;;
+        performance) printf '%sGibbous%s (performance)' "$C_AMBER" "$C_RESET" ;;
+        *)           printf '%s' "$1" ;;
+    esac
+}
+
+need_ppd() {
+    command -v powerprofilesctl >/dev/null 2>&1 \
+        || die "powerprofilesctl not found. Install power-profiles-daemon, then: dhp enable --now silver-needle"
+}
+
+# The profile list from the daemon, or a clear stop when it does not answer.
+profiles() {
+    powerprofilesctl list 2>/dev/null \
+        || die "power-profiles-daemon is not running. Start it with: dhp start silver-needle"
+}
+
+has_profile() {   # has_profile <list> <profile>
+    grep -Eq "^[* ] *$2:" <<<"$1"
+}
+
+# Why the daemon holds a profile back ("Degraded: yes (reason)" under it), in plain words; empty if it does not.
+held_back() {   # held_back <list> <profile>
+    local why
+    why="$(awk -v p="$2" '
+        /^[* ] *[a-z-]+:/ { name = $0; sub(/^[* ] */, "", name); sub(/:.*/, "", name); next }
+        name == p && /Degraded:/ { sub(/.*Degraded:[ \t]*/, ""); print; exit }' <<<"$1")"
+    case "$why" in
+        ""|no) return 0 ;;
+        *lap-detected*) printf 'the laptop is on a lap, so it is kept cooler' ;;
+        *high-operating-temperature*) printf 'the computer is too hot' ;;
+        *) why="${why#yes }" why="${why#(}" why="${why%)}"; printf '%s' "${why:-the hardware asked for it}" ;;
+    esac
+}
+
+show_current() {
+    local cur avail why
+    cur="$(powerprofilesctl get 2>/dev/null)" \
+        || die "power-profiles-daemon is not running. Start it with: dhp start silver-needle"
+    printf 'Moon phase: %s\n' "$(phase_for "$cur")"
+    avail="$(powerprofilesctl list 2>/dev/null || true)"
+    why="$(held_back "$avail" "$cur")"
+    [[ -z "$why" ]] || printf '%sHeld back right now: %s. It runs at full speed again once that passes.%s\n' \
+        "$C_AMBER" "$why" "$C_RESET"
+}
+
+cmd_list() {
+    local avail cur p mark why
+    avail="$(profiles)"
+    cur="$(powerprofilesctl get 2>/dev/null || true)"
+    for p in power-saver balanced performance; do
+        if has_profile "$avail" "$p"; then
+            if [[ "$p" == "$cur" ]]; then mark="●"; else mark="○"; fi
+            why="$(held_back "$avail" "$p")"
+            printf '  %s %s%s\n' "$mark" "$(phase_for "$p")" "${why:+ - held back: $why}"
+        else
+            printf '  %s- %s (not available on this machine)%s\n' "$C_SILVER" "$p" "$C_RESET"
+        fi
+    done
+}
+
+main() {
+    case "${1:-}" in
+        -h|--help|help) usage; return 0 ;;
+    esac
+    need_ppd
+    if [[ $# -eq 0 || "${1:-}" == "status" || "${1:-}" == "get" ]]; then
+        show_current
+        return 0
+    fi
+    if [[ "$1" == "list" ]]; then cmd_list; return 0; fi
+
+    local profile avail p have=""
+    if ! profile="$(profile_for "$*")"; then
+        printf '%s%s:%s unknown phase: %s (use crescent, half or gibbous; see: moonphase --help)\n' \
+            "$C_RED" "$PROG" "$C_RESET" "$*" >&2
+        exit 2
+    fi
+    avail="$(profiles)"
+    if ! has_profile "$avail" "$profile"; then
+        for p in power-saver balanced performance; do
+            has_profile "$avail" "$p" && have+="${have:+, }$(phase_for "$p")"
+        done
+        die "$(phase_for "$profile") is not available on this machine. It has: ${have:-none} (see: moonphase list)"
+    fi
+    local why
+    why="$(powerprofilesctl set "$profile" 2>&1 >/dev/null)" \
+        || die "could not switch to $(phase_for "$profile")${why:+: ${why##*$'\n'}}"
+    show_current
+}
+
+main "$@"
