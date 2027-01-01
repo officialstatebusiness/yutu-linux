@@ -17,6 +17,9 @@ Yutu starts in white with a soft blue glow. If you want it louder, open **Style*
 |---|---|
 | ![The game menu in white and light blue](docs/pictures/menu.jpg) | ![The same menu in black with red electric effects](docs/pictures/menu-red-core.jpg) |
 
+The slides are yours to fill: open an empty one and pick a game, an app or a folder from the list. The games in these
+pictures are placeholders.
+
 The menu has an office mode too, with your programs in a plain window.
 
 ![Office mode, with a window of programs](docs/pictures/office.jpg)

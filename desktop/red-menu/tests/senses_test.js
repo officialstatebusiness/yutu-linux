@@ -132,17 +132,17 @@ test('three fingers pushed closer zoom in, pulled away zoom out, and do nothing 
   assert.deepStrictEqual(play([[700, three(1)], [300, three(1.25)], [300, three(1)], [300, three(1.25)]]), ['zoomin'], 'a hand bouncing does not pump the zoom');
 });
 
-const items = ['Aether Circuit', 'What Remains', 'EPIC PDF', 'Grammar Tree', 'Askaroo', 'Files', 'Web Browser'].map((title, i) => ({ id: 'i' + i, title }));
+const items = ['Silver Harbor', 'What Follows', 'EPIC PDF', 'Grammar Tree', 'Askaroo', 'Files', 'Web Browser'].map((title, i) => ({ id: 'i' + i, title }));
 const get = s => K.understand(K.unname(s).rest, items);
 test('name is taken off', () => assert.deepStrictEqual(K.unname('hey crystal open files'), { named: true, rest: 'open files' }));
 test('talk without the name is marked so', () => assert.strictEqual(K.unname('go left').named, false));
 test('moves and counts', () => { assert.strictEqual(get('crystal go left').act, 'left'); assert.strictEqual(get('right three times').n, 3); });
-test('opening by name', () => { assert.strictEqual(get('open aether circuit').id, 'i0'); assert.strictEqual(get('open aether').id, 'i0'); assert.strictEqual(get('play what remains').id, 'i1');
+test('opening by name', () => { assert.strictEqual(get('open silver harbor').id, 'i0'); assert.strictEqual(get('open silver').id, 'i0'); assert.strictEqual(get('play what follows').id, 'i1');
   assert.strictEqual(get('open epic p d f').id, 'i2'); assert.strictEqual(get('start the grammar tree').id, 'i3'); });
 test('an unknown name opens nothing', () => assert.strictEqual(get('open the refrigerator').verb, 'unknown-app'));
 test('ordinary talk is not an order', () => { assert.strictEqual(get('i think we should go left at the store'), null); assert.strictEqual(get('[unk]'), null); });
 test('power is only ever a question', () => assert.deepStrictEqual({ verb: get('shut down').verb, value: get('shut down').value }, { verb: 'power', value: 'shutdown' }));
-test('the word list has the names', () => { const w = K.vocabulary(items); for (const x of ['crystal', 'aether', 'open', 'volume']) assert.ok(w.includes(x), x); });
+test('the word list has the names', () => { const w = K.vocabulary(items); for (const x of ['crystal', 'silver', 'open', 'volume']) assert.ok(w.includes(x), x); });
 test('calibration learns where the eyes look', () => {
   const samples = [];
   for (const x of [.06, .5, .94]) for (const y of [.1, .5, .9]) for (let i = 0; i < 5; i++) {

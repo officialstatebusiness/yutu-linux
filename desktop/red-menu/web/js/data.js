@@ -231,14 +231,14 @@ window.YM = window.YM || {};
   };
 
   /* ---------------------------------------------------------------- stand-in content (test only)
-     Used when the page runs with no computer behind it. The two real titles are CarbonViber's own games;
-     the rest are made up for the test. */
-  YM.PICTURES = { 'Aether Circuit': 'art/aether.jpg', 'What Remains': 'art/whatremains.jpg', 'Askaroo': 'art/askaroo.jpg',
+     Used when the page runs with no computer behind it. The games are placeholders:
+     on a real computer the tiles are the person's own games. */
+  YM.PICTURES = { 'Askaroo': 'art/askaroo.jpg',
     'EPIC PDF': 'art/epicpdf.jpg', 'Grammar Tree': 'art/grammartree.jpg' };
   YM.DEMO = {
     games: [
-      { id: 'demo:g1', title: 'Aether Circuit', info: 'Last played yesterday' },
-      { id: 'demo:g2', title: 'What Remains', info: 'Last played 3 days ago' }
+      { id: 'demo:g1', title: 'Your first game', info: 'Last played yesterday' },
+      { id: 'demo:g2', title: 'Your second game', info: 'Last played 3 days ago' }
     ],
     apps: [
       { id: 'demo:askaroo', title: 'Askaroo', glyph: 'friend', info: 'Your desktop friend' },
